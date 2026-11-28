@@ -28,7 +28,7 @@ MS1 and MS2 stay on the driver board. Both low is 8 microsteps. Coil power VM is
 1 stop
 1 hz 800
 status
-wifi Deer Coffee|12345678
+wifi TenMang|matkhau
 kiosk http://192.168.10.20:8090
 ```
 
