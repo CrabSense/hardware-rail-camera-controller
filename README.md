@@ -28,7 +28,13 @@ MS1 and MS2 stay on the driver board. Both low is 8 microsteps. Coil power VM is
 1 stop
 1 hz 800
 status
+wifi Deer Coffee|12345678
+kiosk http://192.168.10.20:8090
 ```
+
+`wifi` and `kiosk` are stored on the board. Reset after `wifi`. The password is not in this repository.
+
+Kiosk forwards `POST /api/command` with `{ "command": "fwd", "channel": "1" }`. `command` is `fwd`, `rev`, `stop`, or `hz`. `GET /api/status` returns the three motor states. Every 5 seconds the board posts `/api/telemetry` when a kiosk URL is saved.
 
 Motor numbers are 1, 2 and 3. Speed is steps per second, from 50 to 8000. Default is 1600. A motor starts disabled. Enable goes low only while at least one motor is stepping.
 

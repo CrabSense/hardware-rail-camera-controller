@@ -7,6 +7,7 @@
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "rail_net.h"
 
 #define MOTOR_COUNT    3
 #define MOTOR_EN_GPIO  32
@@ -125,25 +126,20 @@ static void print_status(void)
     }
 }
 
-static void handle_line(char *line)
+int motor_running(int motor_number)
 {
-    int id = 0;
-    char cmd[8] = {0};
-    int hz = 0;
-    int index;
-
-    if (strcmp(line, "status") == 0) {
-        print_status();
-        return;
-    }
-    if (sscanf(line, "%d %7s %d", &id, cmd, &hz) < 2) {
-        printf("lenh: <1-3> fwd|rev|stop|hz <so>\n");
-        return;
-    }
-    index = id - 1;
+    int index = motor_number - 1;
     if (index < 0 || index >= MOTOR_COUNT) {
-        printf("motor 1..3\n");
-        return;
+        return 0;
+    }
+    return motors[index].on ? 1 : 0;
+}
+
+bool motor_exec(int motor_number, const char *cmd, int hz)
+{
+    int index = motor_number - 1;
+    if (index < 0 || index >= MOTOR_COUNT || cmd == NULL) {
+        return false;
     }
     if (strcmp(cmd, "hz") == 0) {
         if (hz < 50) {
@@ -153,18 +149,53 @@ static void handle_line(char *line)
         }
         motors[index].hz = hz;
         motor_apply_hz(&motors[index]);
-        printf("motor %d %d step/s\n", id, hz);
-        return;
+        return true;
     }
     if (strcmp(cmd, "fwd") == 0) {
         motor_run(index, true);
-    } else if (strcmp(cmd, "rev") == 0) {
+        return true;
+    }
+    if (strcmp(cmd, "rev") == 0) {
         motor_run(index, false);
-    } else if (strcmp(cmd, "stop") == 0) {
+        return true;
+    }
+    if (strcmp(cmd, "stop") == 0) {
         motor_steps(&motors[index], false);
-        ESP_LOGI(TAG, "motor %d stop", id);
-    } else {
-        printf("lenh: fwd rev stop hz\n");
+        ESP_LOGI(TAG, "motor %d stop", motor_number);
+        return true;
+    }
+    return false;
+}
+
+static void handle_line(char *line)
+{
+    int id = 0;
+    char cmd[8] = {0};
+    int hz = 0;
+    char *bar;
+
+    if (strcmp(line, "status") == 0) {
+        print_status();
+        return;
+    }
+    if (strncmp(line, "wifi ", 5) == 0) {
+        bar = strchr(line + 5, '|');
+        if (bar == NULL || bar == line + 5) {
+            printf("wifi ten mang|mat khau\n");
+            return;
+        }
+        *bar = 0;
+        rail_save_wifi(line + 5, bar + 1);
+        printf("da luu wifi, reset board\n");
+        return;
+    }
+    if (strncmp(line, "kiosk ", 6) == 0) {
+        rail_save_kiosk(line + 6);
+        printf("da luu kiosk\n");
+        return;
+    }
+    if (sscanf(line, "%d %7s %d", &id, cmd, &hz) < 2 || !motor_exec(id, cmd, hz)) {
+        printf("lenh: <1-3> fwd|rev|stop|hz <so>\n");
     }
 }
 
@@ -183,5 +214,6 @@ static void command_task(void *arg)
 void app_main(void)
 {
     motor_init();
+    rail_net_start();
     xTaskCreate(command_task, "cmd", 4096, NULL, 5, NULL);
 }
