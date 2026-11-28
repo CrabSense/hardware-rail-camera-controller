@@ -19,6 +19,7 @@ static char ip_text[16];
 static char device_code[24];
 static char mac_text[18];
 static bool http_started;
+static int cap_seen;
 
 static void nvs_put(const char *key, const char *value)
 {
@@ -128,6 +129,10 @@ static esp_err_t command_post(httpd_req_t *req)
         hz = atoi(hz_text);
     }
     httpd_resp_set_type(req, "application/json");
+    if (strcmp(cmd, "cap") == 0) {
+        cap_seen = 1;
+        return httpd_resp_sendstr(req, "{\"success\":true}");
+    }
     if (!motor_exec(channel, cmd, hz)) {
         return httpd_resp_sendstr(req, "{\"success\":false}");
     }
@@ -138,9 +143,9 @@ static esp_err_t status_get(httpd_req_t *req)
 {
     char body[160];
     snprintf(body, sizeof(body),
-             "{\"deviceCode\":\"%s\",\"ip\":\"%s\",\"m1\":%d,\"m2\":%d,\"m3\":%d}",
+             "{\"deviceCode\":\"%s\",\"ip\":\"%s\",\"m1\":%d,\"m2\":%d,\"m3\":%d,\"cap\":%d}",
              device_code, ip_text,
-             motor_running(1), motor_running(2), motor_running(3));
+             motor_running(1), motor_running(2), motor_running(3), cap_seen);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, body);
 }
