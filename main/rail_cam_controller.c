@@ -203,7 +203,12 @@ static void command_task(void *arg)
 {
     char line[64];
     (void)arg;
-    while (fgets(line, sizeof(line), stdin) != NULL) {
+    while (1) {
+        if (fgets(line, sizeof(line), stdin) == NULL) {
+            clearerr(stdin);
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
         line[strcspn(line, "\r\n")] = 0;
         if (line[0] != 0) {
             handle_line(line);

@@ -34,6 +34,8 @@ kiosk http://192.168.10.20:8090
 
 `wifi` and `kiosk` are stored on the board. Reset after `wifi`. The password is not in this repository.
 
+With no Wi-Fi saved, the board opens an open network named `RailCam-` plus the last four MAC hex digits, at `192.168.4.1`. `POST /api/provision` takes `{ "ssid", "password", "kioskUrl" }`. `GET /api/info` lists the three motors as `m1`, `m2` and `m3`. After it joins the farm Wi-Fi it posts `/api/controllers/register` to the Kiosk.
+
 Kiosk forwards `POST /api/command` with `{ "command": "fwd", "channel": "1" }`. `command` is `fwd`, `rev`, `stop`, or `hz`. `GET /api/status` returns the three motor states. Every 5 seconds the board posts `/api/telemetry` when a kiosk URL is saved.
 
 Motor numbers are 1, 2 and 3. Speed is steps per second, from 50 to 8000. Default is 1600. A motor starts disabled. Enable goes low only while at least one motor is stepping.
