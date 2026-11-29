@@ -1,51 +1,103 @@
-# CrabSense rail camera controller
+# Mạch khung ray camera CrabSense
 
-ESP-IDF firmware for the JC-ESP32P4-M3-DEV board that moves the infrared camera on the rail. Three TMC2209 drivers, one shared enable. The controller stores no farm schedule and no user accounts. It only steps the motors.
+<!-- 2026-11-29 21:06 (+07): bản 2.0 - di chuyển theo mm, đặt gốc bằng lệnh, camera OV5647, đèn hồng ngoại. -->
 
-## Pins
+Phần mềm ESP-IDF cho mạch JC-ESP32P4-M3-DEV: ba driver TMC2209 và camera OV5647 cắm cổng MIPI CSI.
+Mạch chỉ chạy động cơ và chụp ảnh. Lịch, quyền và dữ liệu nằm ở máy chủ; kiosk điều phối.
 
-| ESP32-P4 | TMC2209 |
+## Chân
+
+| ESP32-P4 | Nối với |
 |---|---|
-| GPIO1 | Motor 1 STEP, horizontal |
-| GPIO2 | Motor 1 DIR |
-| GPIO3 | Motor 2 STEP, vertical left |
-| GPIO4 | Motor 2 DIR |
-| GPIO5 | Motor 3 STEP, vertical right |
-| GPIO20 | Motor 3 DIR |
-| GPIO32 | EN shared, active low |
-| 3V3 | VIO |
-| GND | GND |
+| GPIO1 / GPIO2 | Động cơ 1 (ngang) STEP / DIR |
+| GPIO3 / GPIO4 | Động cơ 2 (đứng trái) STEP / DIR |
+| GPIO5 / GPIO20 | Động cơ 3 (đứng phải) STEP / DIR |
+| GPIO32 | EN chung, mức thấp là bật |
+| 3V3, GND | VIO, GND của driver |
+| Cổng CSI | Camera OV5647 (điều khiển qua SCL GPIO8, SDA GPIO7) |
+| Tùy chọn | Đèn hồng ngoại qua mạch đóng cắt, chọn chân bằng lệnh `lamppin` |
 
-MS1 and MS2 stay on the driver board. Both low is 8 microsteps. Coil power VM is not taken from the board 3V3 pin.
+Nguồn động cơ (VM) cấp riêng, không lấy từ chân 3V3. Không nối đèn trực tiếp vào chân mạch.
+MS1, MS2 để thấp là 8 vi bước.
 
-## Serial commands
+Nếu mạch camera dùng chân khác: `idf.py menuconfig` → `CrabSense rail camera`.
 
-115200 baud. One command per line.
+## Biên dịch và nạp
 
-```text
-1 fwd
-1 rev
-1 stop
-1 hz 800
-status
-wifi TenMang|matkhau
-kiosk http://192.168.10.20:8090
-```
+ESP-IDF 6.3, chip ESP32-P4 bản 3.01 trở lên, flash 16 MB, có PSRAM. Lần đầu cần Internet để tải thư viện.
 
-`wifi` and `kiosk` are stored on the board. Reset after `wifi`. The password is not in this repository.
+Xóa cấu hình cũ trước khi biên dịch bản này (bản cũ chỉ nhận 2 MB flash, không có PSRAM).
 
-With no Wi-Fi saved, the board opens an open network named `RailCam-` plus the last four MAC hex digits, at `192.168.4.1`. `POST /api/provision` takes `{ "ssid", "password", "kioskUrl" }`. `GET /api/info` lists the three motors as `m1`, `m2` and `m3`. After it joins the farm Wi-Fi it posts `/api/controllers/register` to the Kiosk.
+PowerShell trong thư mục dự án:
 
-Kiosk forwards `POST /api/command` with `{ "command": "fwd", "channel": "1" }`. `command` is `fwd`, `rev`, `stop`, or `hz`. `GET /api/status` returns the three motor states. Every 5 seconds the board posts `/api/telemetry` when a kiosk URL is saved.
-
-Motor numbers are 1, 2 and 3. Speed is steps per second, from 50 to 8000. Default is 1600. A motor starts disabled. Enable goes low only while at least one motor is stepping.
-
-## Build
-
-ESP-IDF 6.3, target esp32p4.
-
-```text
+```powershell
+Remove-Item -Recurse -Force sdkconfig, sdkconfig.old, build, dependencies.lock -ErrorAction SilentlyContinue
 idf.py set-target esp32p4
 idf.py build
 idf.py -p COMx flash monitor
+```
+
+Gõ lệnh qua cổng USB nối UART (cổng cho `monitor`), 115200. Thoát `monitor`: `Ctrl + ]`.
+
+## Lệnh gõ trực tiếp
+
+| Lệnh | Việc làm |
+|---|---|
+| `help`, `status` | Danh sách lệnh, trạng thái và cấu hình |
+| `wifi TEN|MATKHAU` | Lưu Wi-Fi, sau đó bấm reset |
+| `kiosk http://IP:8090` | Địa chỉ kiosk |
+| `1 fwd`, `1 rev`, `1 stop`, `1 hz 800` | Chạy thử từng động cơ 1..3 (làm mất gốc) |
+| `dir 2 1` | Đảo chiều động cơ 2 (`0` là bỏ đảo) |
+| `jog x 50`, `jog z -20` | Đi thêm một đoạn mm |
+| `setzero` | Đặt gốc tại vị trí hiện tại |
+| `move 100 50`, `home`, `stop` | Đi tới vị trí, về gốc, dừng |
+| `cal x 100 96.5` | Đã lệnh 100 mm, đo được 96.5 mm: tự sửa số xung mỗi mm |
+| `spm x 40` | Đặt thẳng số xung mỗi mm |
+| `speed 30`, `accel 100` | Tốc độ mm/s, tăng tốc mm/s² |
+| `max 800 600` | Hành trình tối đa X, Z (mm) |
+| `jogmax 100` | Đoạn tối đa mỗi lệnh khi chưa đặt gốc |
+| `hold 1` | Giữ lực động cơ khi đứng yên và đã đặt gốc |
+| `lamppin N`, `lamp 1` | Chân đèn, bật tắt đèn |
+| `capture` | Chụp thử |
+
+Cấu hình được lưu trên mạch. Gốc không được lưu.
+
+## Chiều và hiệu chỉnh (làm lần đầu)
+
+1. Để cụm camera giữa hành trình. `jog x 10`: cụm phải đi ra xa góc gốc. Ngược chiều thì `dir 1 1`.
+2. `1 hz 400`, `2 fwd` rồi `2 stop`, làm tương tự với `3`: hai bên đứng phải cùng đi ra xa góc gốc.
+   Bên nào ngược thì `dir 2 1` hoặc `dir 3 1`.
+3. Giá trị ban đầu: X 40 xung/mm (dây đai GT2, puli 20 răng), Z 200 xung/mm (vít T8 bước 8 mm).
+   Lệnh `jog x 100`, đo bằng thước, rồi `cal x 100 <số đo được>`. Làm tương tự với `z`.
+4. Đo hành trình thật rồi `max X Z`.
+
+## Gốc tọa độ
+
+Khung chưa có công tắc hành trình. Đưa cụm camera về góc gốc (bằng `jog`, hoặc đẩy tay khi động cơ
+đang thả) rồi gõ `setzero`. Phải đặt lại sau khi mất nguồn, bấm reset, chạy thử từng động cơ,
+đổi chiều, hoặc khi cụm bị đẩy lệch. Mạch không biết được khi động cơ mất bước.
+
+## Giao tiếp với kiosk
+
+Chưa lưu Wi-Fi thì mạch phát mạng mở `RailCam-XXXX` tại `192.168.4.1`;
+`POST /api/provision` nhận `{"ssid","password","kioskUrl"}`.
+
+| Đường dẫn | Nội dung |
+|---|---|
+| `GET /api/info` | Mã thiết bị, địa chỉ, phiên bản |
+| `GET /api/status` | `m1..m3` và `rail`: `state, homed, x, z, lastId, result, error, camera, lamp` |
+| `POST /api/command` | `move, home, jog, setzero, stop, lamp`; chạy thử: `fwd, rev, stop, hz` kèm `channel` |
+| `GET /api/capture` | Một ảnh JPEG 1280×960; lỗi camera trả 503 |
+
+Ví dụ: `{"command":"move","id":"a1","x":100,"z":50,"speed":30,"maxX":800,"maxZ":600}`.
+Trả lời `{"success":true}` hoặc `{"success":false,"error":"no_origin|limit|busy|bad_request"}`.
+Lệnh trùng `id` với lệnh vừa nhận không làm khung chạy thêm. Mất Wi-Fi khi đang chạy thì khung dừng.
+
+Cứ 5 giây mạch gửi `/api/telemetry`, mỗi 15 giây gửi `/api/controllers/register` tới kiosk.
+
+## Bài thử trên máy tính
+
+```text
+gcc -Wall -Imain test/test_rail_motion.c main/rail_motion.c -lm -o rail_test && ./rail_test
+gcc -Wall -DJSON_FIELD_TEST main/json_field.c -o json_test && ./json_test
 ```

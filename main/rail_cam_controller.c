@@ -1,192 +1,242 @@
+/*
+ * 2026-11-29 20:59 (+07): khởi động mạch khung ray và nhận lệnh gõ qua cáp USB.
+ * Chuyển động ở rail_motion.c, phần cứng ở rail_hw.c, camera ở rail_camera.c, mạng ở rail_net.c.
+ */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "driver/gpio.h"
-#include "driver/gptimer.h"
 #include "esp_log.h"
-#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs_flash.h"
+#include "rail_camera.h"
+#include "rail_hw.h"
+#include "rail_motion.h"
 #include "rail_net.h"
 
-#define MOTOR_COUNT    3
-#define MOTOR_EN_GPIO  32
-#define MOTOR_STEP_HZ  1600
+#define WORDS 4
 
-static const char *TAG = "rail";
-
-typedef struct {
-    int step_gpio;
-    int dir_gpio;
-    int hz;
-    int level;
-    bool on;
-    gptimer_handle_t timer;
-} motor_t;
-
-static motor_t motors[MOTOR_COUNT] = {
-    { .step_gpio = 1,  .dir_gpio = 2,  .hz = MOTOR_STEP_HZ },
-    { .step_gpio = 3,  .dir_gpio = 4,  .hz = MOTOR_STEP_HZ },
-    { .step_gpio = 5,  .dir_gpio = 20, .hz = MOTOR_STEP_HZ },
-};
-
-static bool IRAM_ATTR step_isr(gptimer_handle_t timer, const gptimer_alarm_event_data_t *event, void *arg)
-{
-    motor_t *motor = arg;
-    (void)timer;
-    (void)event;
-    motor->level ^= 1;
-    gpio_set_level(motor->step_gpio, motor->level);
-    return false;
-}
-
-static void motor_apply_hz(motor_t *motor)
-{
-    gptimer_alarm_config_t alarm = {
-        .reload_count = 0,
-        .alarm_count = 1000000 / (motor->hz * 2),
-        .flags.auto_reload_on_alarm = true,
-    };
-    bool was_on = motor->on;
-    if (was_on) {
-        ESP_ERROR_CHECK(gptimer_stop(motor->timer));
-    }
-    ESP_ERROR_CHECK(gptimer_set_alarm_action(motor->timer, &alarm));
-    if (was_on) {
-        ESP_ERROR_CHECK(gptimer_start(motor->timer));
-    }
-}
-
-static void motor_en_update(void)
-{
-    bool any = false;
-    for (int i = 0; i < MOTOR_COUNT; i++) {
-        any = any || motors[i].on;
-    }
-    gpio_set_level(MOTOR_EN_GPIO, any ? 0 : 1);
-}
-
-static void motor_steps(motor_t *motor, bool on)
-{
-    if (on && !motor->on) {
-        ESP_ERROR_CHECK(gptimer_set_raw_count(motor->timer, 0));
-        ESP_ERROR_CHECK(gptimer_start(motor->timer));
-        motor->on = true;
-    } else if (!on && motor->on) {
-        ESP_ERROR_CHECK(gptimer_stop(motor->timer));
-        motor->level = 0;
-        gpio_set_level(motor->step_gpio, 0);
-        motor->on = false;
-    }
-    motor_en_update();
-}
-
-static void motor_init(void)
-{
-    gpio_config_t io = {
-        .pin_bit_mask = (1ULL << 1) | (1ULL << 2) | (1ULL << 3) | (1ULL << 4) |
-                        (1ULL << 5) | (1ULL << 20) | (1ULL << MOTOR_EN_GPIO),
-        .mode = GPIO_MODE_OUTPUT,
-    };
-    gptimer_config_t cfg = {
-        .clk_src = GPTIMER_CLK_SRC_DEFAULT,
-        .direction = GPTIMER_COUNT_UP,
-        .resolution_hz = 1000000,
-    };
-    gptimer_event_callbacks_t cbs = { .on_alarm = step_isr };
-
-    ESP_ERROR_CHECK(gpio_config(&io));
-    gpio_set_level(MOTOR_EN_GPIO, 1);
-    for (int i = 0; i < MOTOR_COUNT; i++) {
-        gpio_set_level(motors[i].step_gpio, 0);
-        gpio_set_level(motors[i].dir_gpio, 0);
-        ESP_ERROR_CHECK(gptimer_new_timer(&cfg, &motors[i].timer));
-        ESP_ERROR_CHECK(gptimer_register_event_callbacks(motors[i].timer, &cbs, &motors[i]));
-        ESP_ERROR_CHECK(gptimer_enable(motors[i].timer));
-        motor_apply_hz(&motors[i]);
-    }
-    ESP_LOGI(TAG, "idle, EN GPIO%d off", MOTOR_EN_GPIO);
-}
-
-static void motor_run(int index, bool forward)
-{
-    motor_t *motor = &motors[index];
-    motor_steps(motor, false);
-    gpio_set_level(motor->dir_gpio, forward ? 0 : 1);
-    esp_rom_delay_us(5);
-    motor_steps(motor, true);
-    ESP_LOGI(TAG, "motor %d %s %d step/s", index + 1, forward ? "fwd" : "rev", motor->hz);
-}
+static const char *HELP =
+    "status                     xem trang thai va cau hinh\n"
+    "setzero                    dat goc tai vi tri hien tai\n"
+    "move X Z                   di toi vi tri (mm)\n"
+    "jog x|z D                  di them D mm (am la lui)\n"
+    "home                       ve goc\n"
+    "stop                       dung\n"
+    "1|2|3 fwd|rev|stop         chay thu mot dong co (mat goc)\n"
+    "1|2|3 hz N                 toc do chay thu (xung/giay)\n"
+    "dir 1|2|3 0|1              1 = dao chieu dong co\n"
+    "spm x|z N                  so xung cho 1 mm\n"
+    "cal x|z LENH DO_DUOC       hieu chinh spm: da lenh LENH mm, do duoc DO_DUOC mm\n"
+    "speed N | accel N          toc do mm/s, tang toc mm/s2\n"
+    "max X Z                    hanh trinh toi da (mm)\n"
+    "jogmax N                   quang duong toi da khi chua dat goc (mm)\n"
+    "hold 0|1                   giu luc dong co khi dung yen\n"
+    "lamppin N                  chan den hong ngoai (-1 = khong co)\n"
+    "lamp 0|1                   tat, bat den\n"
+    "capture                    chup thu mot anh\n"
+    "wifi TEN|MATKHAU           luu mang, sau do bam reset\n"
+    "kiosk http://IP:8090       dia chi kiosk\n";
 
 static void print_status(void)
 {
-    printf("en %s\n", gpio_get_level(MOTOR_EN_GPIO) ? "off" : "on");
-    for (int i = 0; i < MOTOR_COUNT; i++) {
-        printf("%d %s %d\n", i + 1, motors[i].on ? "run" : "stop", motors[i].hz);
-    }
+    char net[160];
+    rail_config_t c;
+    rail_status_t s;
+
+    rail_net_describe(net, sizeof(net));
+    rail_motion_get_config(&c);
+    rail_motion_status(&s);
+    printf("%s\n", net);
+    printf("%s, %s, x %.2f z %.2f mm, lenh %s %s %s\n",
+           s.moving ? "dang chay" : "dung", s.homed ? "da dat goc" : "CHUA DAT GOC",
+           s.x, s.z, s.last_id, s.result, s.error);
+    printf("dong co %d %d %d, dao chieu %d %d %d\n",
+           s.motor_on[0], s.motor_on[1], s.motor_on[2], c.invert[0], c.invert[1], c.invert[2]);
+    printf("spm x %.3f z %.3f, speed %.1f, accel %.1f, max %.1f %.1f, jogmax %.1f, hold %d\n",
+           c.spm[RAIL_X], c.spm[RAIL_Z], c.speed, c.accel,
+           c.max_mm[RAIL_X], c.max_mm[RAIL_Z], c.jog_max, c.hold);
+    printf("den chan %d %s, camera %s\n", rail_lamp_gpio(),
+           rail_lamp_is_on() ? "bat" : "tat", rail_camera_ready() ? "san sang" : "KHONG CO");
 }
 
-int motor_running(int motor_number)
+static bool to_number(const char *text, float *out)
 {
-    int index = motor_number - 1;
-    if (index < 0 || index >= MOTOR_COUNT) {
-        return 0;
-    }
-    return motors[index].on ? 1 : 0;
-}
-
-bool motor_exec(int motor_number, const char *cmd, int hz)
-{
-    int index = motor_number - 1;
-    if (index < 0 || index >= MOTOR_COUNT || cmd == NULL) {
+    char *end;
+    if (text == NULL) {
         return false;
     }
-    if (strcmp(cmd, "hz") == 0) {
-        if (hz < 50) {
-            hz = 50;
-        } else if (hz > 8000) {
-            hz = 8000;
+    *out = strtof(text, &end);
+    return end != text && *end == 0 && isfinite(*out);
+}
+
+static int to_axis(const char *text)
+{
+    if (text != NULL && strcmp(text, "x") == 0) {
+        return RAIL_X;
+    }
+    if (text != NULL && strcmp(text, "z") == 0) {
+        return RAIL_Z;
+    }
+    return -1;
+}
+
+static void answer(const char *error)
+{
+    if (error == NULL) {
+        printf("ok\n");
+    } else if (strcmp(error, "no_origin") == 0) {
+        printf("loi: chua dat goc. Dua cum camera ve goc roi go setzero\n");
+    } else if (strcmp(error, "limit") == 0) {
+        printf("loi: vuot gioi han (xem max, jogmax)\n");
+    } else if (strcmp(error, "busy") == 0) {
+        printf("loi: dang chay, go stop truoc\n");
+    } else {
+        printf("loi: %s\n", error);
+    }
+}
+
+static void save_config(const rail_config_t *config)
+{
+    const char *error = rail_motion_set_config(config);
+    if (error == NULL) {
+        rail_hw_save();
+        print_status();
+    } else {
+        answer(error);
+    }
+}
+
+/* Trả false khi dòng lệnh không đúng cú pháp. */
+static bool handle_setting(char *word[], int count)
+{
+    rail_config_t c;
+    float a = 0;
+    float b = 0;
+    int axis;
+
+    rail_motion_get_config(&c);
+    if (strcmp(word[0], "spm") == 0 && count == 3) {
+        axis = to_axis(word[1]);
+        if (axis < 0 || !to_number(word[2], &a) || a < 1 || a > 20000) {
+            return false;
         }
-        motors[index].hz = hz;
-        motor_apply_hz(&motors[index]);
-        return true;
+        c.spm[axis] = a;
+    } else if (strcmp(word[0], "cal") == 0 && count == 4) {
+        axis = to_axis(word[1]);
+        if (axis < 0 || !to_number(word[2], &a) || !to_number(word[3], &b) || a == 0 || b == 0) {
+            return false;
+        }
+        a = c.spm[axis] * fabsf(a) / fabsf(b);
+        if (a < 1 || a > 20000) {
+            return false;
+        }
+        c.spm[axis] = a;
+    } else if (strcmp(word[0], "dir") == 0 && count == 3) {
+        if (!to_number(word[1], &a) || !to_number(word[2], &b) || a < 1 || a > RAIL_MOTORS) {
+            return false;
+        }
+        c.invert[(int)a - 1] = b != 0;
+    } else if (strcmp(word[0], "max") == 0 && count == 3) {
+        if (!to_number(word[1], &a) || !to_number(word[2], &b) || a <= 0 || b <= 0) {
+            return false;
+        }
+        c.max_mm[RAIL_X] = a;
+        c.max_mm[RAIL_Z] = b;
+    } else if (count == 2 && to_number(word[1], &a) && strcmp(word[0], "speed") == 0 && a >= 1) {
+        c.speed = a;
+    } else if (count == 2 && to_number(word[1], &a) && strcmp(word[0], "accel") == 0 && a >= 1) {
+        c.accel = a;
+    } else if (count == 2 && to_number(word[1], &a) && strcmp(word[0], "jogmax") == 0 && a > 0) {
+        c.jog_max = a;
+    } else if (count == 2 && to_number(word[1], &a) && strcmp(word[0], "hold") == 0) {
+        c.hold = a != 0;
+    } else {
+        return false;
     }
-    if (strcmp(cmd, "fwd") == 0) {
-        motor_run(index, true);
-        return true;
+    save_config(&c);
+    return true;
+}
+
+static bool handle_words(char *word[], int count)
+{
+    float a = 0;
+    float b = 0;
+
+    if (strcmp(word[0], "help") == 0) {
+        printf("%s", HELP);
+    } else if (strcmp(word[0], "status") == 0) {
+        print_status();
+    } else if (strcmp(word[0], "setzero") == 0) {
+        answer(rail_motion_set_zero());
+    } else if (strcmp(word[0], "home") == 0) {
+        answer(rail_motion_home(NULL, 0));
+    } else if (strcmp(word[0], "stop") == 0) {
+        rail_motion_stop(NULL);
+        answer(NULL);
+    } else if (strcmp(word[0], "move") == 0 && count == 3
+               && to_number(word[1], &a) && to_number(word[2], &b)) {
+        answer(rail_motion_move(NULL, a, b, 0, 0, 0));
+    } else if (strcmp(word[0], "jog") == 0 && count == 3
+               && to_axis(word[1]) >= 0 && to_number(word[2], &a)) {
+        answer(rail_motion_jog(NULL, to_axis(word[1]), a, 0, 0, 0));
+    } else if (strcmp(word[0], "lamp") == 0 && count == 2 && to_number(word[1], &a)) {
+        rail_lamp(a != 0);
+        printf(rail_lamp_gpio() < 0 ? "chua dat chan den (lamppin N)\n" : "ok\n");
+    } else if (strcmp(word[0], "lamppin") == 0 && count == 2 && to_number(word[1], &a)) {
+        if (rail_lamp_pin((int)a)) {
+            rail_hw_save();
+            printf("ok\n");
+        } else {
+            printf("loi: chan nay dang dung cho viec khac\n");
+        }
+    } else if (strcmp(word[0], "capture") == 0) {
+        const uint8_t *jpeg;
+        size_t size;
+        esp_err_t err = rail_camera_capture(&jpeg, &size);
+        if (err == ESP_OK) {
+            rail_camera_release();
+            printf("chup duoc %u byte, xem anh tai http://<ip mach>/api/capture\n", (unsigned)size);
+        } else {
+            printf("loi camera: %s\n", esp_err_to_name(err));
+        }
+    } else if (count >= 2 && strlen(word[0]) == 1 && word[0][0] >= '1' && word[0][0] <= '3') {
+        int motor = word[0][0] - '0';
+        if (strcmp(word[1], "fwd") == 0) {
+            answer(rail_motion_motor(motor, 1));
+        } else if (strcmp(word[1], "rev") == 0) {
+            answer(rail_motion_motor(motor, -1));
+        } else if (strcmp(word[1], "stop") == 0) {
+            answer(rail_motion_motor(motor, 0));
+        } else if (strcmp(word[1], "hz") == 0 && count == 3 && to_number(word[2], &a)) {
+            rail_motion_motor_hz(motor, (int)a);
+            answer(NULL);
+        } else {
+            return false;
+        }
+    } else {
+        return handle_setting(word, count);
     }
-    if (strcmp(cmd, "rev") == 0) {
-        motor_run(index, false);
-        return true;
-    }
-    if (strcmp(cmd, "stop") == 0) {
-        motor_steps(&motors[index], false);
-        ESP_LOGI(TAG, "motor %d stop", motor_number);
-        return true;
-    }
-    return false;
+    return true;
 }
 
 static void handle_line(char *line)
 {
-    int id = 0;
-    char cmd[8] = {0};
-    int hz = 0;
-    char *bar;
+    char *word[WORDS + 1];
+    char *save = NULL;
+    int count = 0;
 
-    if (strcmp(line, "status") == 0) {
-        print_status();
-        return;
-    }
+    /* Tên mạng và mật khẩu có thể chứa dấu cách nên xử lý riêng. */
     if (strncmp(line, "wifi ", 5) == 0) {
-        bar = strchr(line + 5, '|');
+        char *bar = strchr(line + 5, '|');
         if (bar == NULL || bar == line + 5) {
             printf("wifi ten mang|mat khau\n");
             return;
         }
         *bar = 0;
         rail_save_wifi(line + 5, bar + 1);
-        printf("da luu wifi, reset board\n");
+        printf("da luu wifi, bam nut reset tren mach\n");
         return;
     }
     if (strncmp(line, "kiosk ", 6) == 0) {
@@ -194,31 +244,66 @@ static void handle_line(char *line)
         printf("da luu kiosk\n");
         return;
     }
-    if (sscanf(line, "%d %7s %d", &id, cmd, &hz) < 2 || !motor_exec(id, cmd, hz)) {
-        printf("lenh: <1-3> fwd|rev|stop|hz <so>\n");
+    for (char *part = strtok_r(line, " ", &save); part != NULL && count <= WORDS;
+            part = strtok_r(NULL, " ", &save)) {
+        word[count++] = part;
+    }
+    if (count == 0) {
+        return;
+    }
+    if (count > WORDS || !handle_words(word, count)) {
+        printf("khong hieu lenh, go help\n");
     }
 }
 
+/* Đọc từng ký tự để gõ trực tiếp trong cửa sổ theo dõi cũng không bị đứt dòng. */
 static void command_task(void *arg)
 {
-    char line[64];
+    char line[112];
+    size_t length = 0;
     (void)arg;
+
+    setvbuf(stdin, NULL, _IONBF, 0);
     while (1) {
-        if (fgets(line, sizeof(line), stdin) == NULL) {
+        int c = fgetc(stdin);
+        if (c == EOF) {
             clearerr(stdin);
-            vTaskDelay(pdMS_TO_TICKS(200));
+            vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-        line[strcspn(line, "\r\n")] = 0;
-        if (line[0] != 0) {
-            handle_line(line);
+        if (c == '\r' || c == '\n') {
+            if (length > 0) {
+                printf("\n");
+                line[length] = 0;
+                length = 0;
+                handle_line(line);
+            }
+        } else if (c == 8 || c == 127) {
+            if (length > 0) {
+                length--;
+                printf("\b \b");
+            }
+        } else if ((unsigned char)c >= 32 && length < sizeof(line) - 1) {
+            line[length++] = (char)c;
+            putchar(c);
         }
+        fflush(stdout);
     }
 }
 
 void app_main(void)
 {
-    motor_init();
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+
+    rail_hw_start();
+    /* Lệnh gõ qua cáp chạy trước, để vẫn thử được khi camera hoặc mạng gặp lỗi. */
+    xTaskCreate(command_task, "cmd", 6144, NULL, 5, NULL);
+    rail_camera_start();
     rail_net_start();
-    xTaskCreate(command_task, "cmd", 4096, NULL, 5, NULL);
+    printf("go help de xem lenh\n");
 }

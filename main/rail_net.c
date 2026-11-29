@@ -1,3 +1,8 @@
+/*
+ * 2026-11-29 20:59 (+07): lệnh theo mm (move, home, jog, setzero, stop, lamp), trạng thái khung ray,
+ * lấy ảnh qua /api/capture và dừng khung khi mất Wi-Fi.
+ */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,14 +14,16 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "nvs.h"
-#include "nvs_flash.h"
 #include "esp_system.h"
 #include "json_field.h"
+#include "rail_camera.h"
+#include "rail_hw.h"
+#include "rail_motion.h"
 #include "rail_net.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define RAIL_FIRMWARE "1.0.0"
+#define RAIL_FIRMWARE "2.0.0"
 #define RAIL_HARDWARE "JC-ESP32P4-M3"
 
 static const char *TAG = "rail_net";
@@ -26,7 +33,6 @@ static char device_code[24];
 static char mac_text[18];
 static bool http_started;
 static bool sta_mode;
-static int cap_seen;
 
 static void nvs_put(const char *key, const char *value)
 {
@@ -64,70 +70,185 @@ void rail_save_kiosk(const char *url)
     nvs_put("kiosk", kiosk_url);
 }
 
+void rail_net_describe(char *out, size_t out_len)
+{
+    snprintf(out, out_len, "%s ip %s kiosk %s", device_code,
+             ip_text[0] ? ip_text : "chua co", kiosk_url[0] ? kiosk_url : "chua dat");
+}
+
+static bool read_body(httpd_req_t *req, char *body, size_t cap);
+
+static bool number(const char *body, const char *key, float *out)
+{
+    char text[24];
+    char *end;
+
+    if (!json_field(body, key, text, sizeof(text))) {
+        return false;
+    }
+    *out = strtof(text, &end);
+    return end != text && *end == 0 && isfinite(*out);
+}
+
+/* Trả NULL khi mạch nhận lệnh, ngược lại trả mã lỗi. */
+static const char *run_command(const char *body, const char *cmd)
+{
+    char id[RAIL_ID_SIZE];
+    char axis[4];
+    float x = 0;
+    float z = 0;
+    float distance = 0;
+    float speed = 0;
+    float max_x = 0;
+    float max_z = 0;
+    float channel = 0;
+    float value = 0;
+
+    if (!json_field(body, "id", id, sizeof(id))) {
+        id[0] = 0;
+    }
+    for (char *c = id; *c != 0; c++) {
+        if (*c == '\\' || (unsigned char)*c < 32) {
+            *c = '_';
+        }
+    }
+    number(body, "speed", &speed);
+    number(body, "maxX", &max_x);
+    number(body, "maxZ", &max_z);
+    bool one_motor = number(body, "channel", &channel);
+
+    if (strcmp(cmd, "move") == 0) {
+        if (!number(body, "x", &x) || !number(body, "z", &z)) {
+            return "bad_request";
+        }
+        return rail_motion_move(id, x, z, speed, max_x, max_z);
+    }
+    if (strcmp(cmd, "home") == 0) {
+        return rail_motion_home(id, speed);
+    }
+    if (strcmp(cmd, "jog") == 0) {
+        if (!json_field(body, "axis", axis, sizeof(axis)) || (strcmp(axis, "x") != 0 && strcmp(axis, "z") != 0)
+                || !number(body, "distance", &distance)) {
+            return "bad_request";
+        }
+        return rail_motion_jog(id, axis[0] == 'x' ? RAIL_X : RAIL_Z, distance, speed, max_x, max_z);
+    }
+    if (strcmp(cmd, "setzero") == 0) {
+        return rail_motion_set_zero();
+    }
+    if (strcmp(cmd, "stop") == 0 && !one_motor) {
+        rail_motion_stop(NULL);
+        return NULL;
+    }
+    if (strcmp(cmd, "lamp") == 0) {
+        if (!number(body, "on", &value)) {
+            return "bad_request";
+        }
+        rail_lamp(value != 0);
+        return NULL;
+    }
+    /* Lệnh chạy thử từng động cơ. */
+    if (!one_motor || channel < 1 || channel > RAIL_MOTORS) {
+        return "bad_request";
+    }
+    if (strcmp(cmd, "hz") == 0) {
+        if (!number(body, "hz", &value)) {
+            return "bad_request";
+        }
+        rail_motion_motor_hz((int)channel, (int)value);
+        return NULL;
+    }
+    if (strcmp(cmd, "fwd") == 0) {
+        return rail_motion_motor((int)channel, 1);
+    }
+    if (strcmp(cmd, "rev") == 0) {
+        return rail_motion_motor((int)channel, -1);
+    }
+    if (strcmp(cmd, "stop") == 0) {
+        return rail_motion_motor((int)channel, 0);
+    }
+    return "bad_request";
+}
+
 static esp_err_t command_post(httpd_req_t *req)
 {
-    char body[160];
-    char cmd[8];
-    char channel_text[8];
-    char hz_text[8];
-    int hz = 0;
-    int channel = 0;
-    int received;
+    char body[320];
+    char cmd[12];
+    char answer[64];
+    const char *error;
 
-    if (req->content_len <= 0 || req->content_len >= (int)sizeof(body)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body");
+    if (!read_body(req, body, sizeof(body))) {
         return ESP_FAIL;
     }
-    received = httpd_req_recv(req, body, req->content_len);
-    if (received <= 0) {
-        return ESP_FAIL;
-    }
-    body[received] = 0;
     if (!json_field(body, "command", cmd, sizeof(cmd))) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "command");
         return ESP_FAIL;
     }
-    if (json_field(body, "channel", channel_text, sizeof(channel_text))) {
-        channel = atoi(channel_text);
-    }
-    if (json_field(body, "hz", hz_text, sizeof(hz_text))) {
-        hz = atoi(hz_text);
+    error = run_command(body, cmd);
+    if (error == NULL) {
+        snprintf(answer, sizeof(answer), "{\"success\":true}");
+    } else {
+        snprintf(answer, sizeof(answer), "{\"success\":false,\"error\":\"%s\"}", error);
     }
     httpd_resp_set_type(req, "application/json");
-    if (strcmp(cmd, "cap") == 0) {
-        cap_seen = 1;
-        return httpd_resp_sendstr(req, "{\"success\":true}");
-    }
-    if (!motor_exec(channel, cmd, hz)) {
-        return httpd_resp_sendstr(req, "{\"success\":false}");
-    }
-    return httpd_resp_sendstr(req, "{\"success\":true}");
+    return httpd_resp_sendstr(req, answer);
 }
 
 static esp_err_t status_get(httpd_req_t *req)
 {
-    char body[160];
+    char body[384];
+    rail_status_t rail;
+
+    rail_motion_status(&rail);
     snprintf(body, sizeof(body),
-             "{\"deviceCode\":\"%s\",\"ip\":\"%s\",\"m1\":%d,\"m2\":%d,\"m3\":%d,\"cap\":%d}",
+             "{\"deviceCode\":\"%s\",\"ip\":\"%s\",\"m1\":%d,\"m2\":%d,\"m3\":%d,"
+             "\"rail\":{\"state\":\"%s\",\"homed\":%s,\"x\":%.2f,\"z\":%.2f,"
+             "\"lastId\":\"%s\",\"result\":\"%s\",\"error\":\"%s\","
+             "\"camera\":%s,\"lamp\":%s}}",
              device_code, ip_text,
-             motor_running(1), motor_running(2), motor_running(3), cap_seen);
+             rail.motor_on[0], rail.motor_on[1], rail.motor_on[2],
+             rail.moving ? "moving" : "idle", rail.homed ? "true" : "false", rail.x, rail.z,
+             rail.last_id, rail.result, rail.error,
+             rail_camera_ready() ? "true" : "false", rail_lamp_is_on() ? "true" : "false");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, body);
 }
 
+static esp_err_t capture_get(httpd_req_t *req)
+{
+    const uint8_t *jpeg;
+    size_t size;
+    esp_err_t err = rail_camera_capture(&jpeg, &size);
+
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "chup loi: %s", esp_err_to_name(err));
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"camera\"}");
+    }
+    httpd_resp_set_type(req, "image/jpeg");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    err = httpd_resp_send(req, (const char *)jpeg, (ssize_t)size);
+    rail_camera_release();
+    return err;
+}
+
 static bool read_body(httpd_req_t *req, char *body, size_t cap)
 {
-    int received;
+    size_t total = 0;
 
     if (req->content_len <= 0 || (size_t)req->content_len >= cap) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body");
         return false;
     }
-    received = httpd_req_recv(req, body, req->content_len);
-    if (received <= 0) {
-        return false;
+    while (total < (size_t)req->content_len) {
+        int received = httpd_req_recv(req, body + total, req->content_len - total);
+        if (received <= 0) {
+            return false;
+        }
+        total += (size_t)received;
     }
-    body[received] = 0;
+    body[total] = 0;
     return true;
 }
 
@@ -205,6 +326,13 @@ static void start_http(void)
         .method = HTTP_GET,
         .handler = info_get,
     };
+    httpd_uri_t capture = {
+        .uri = "/api/capture",
+        .method = HTTP_GET,
+        .handler = capture_get,
+    };
+    config.stack_size = 8192;
+    config.lru_purge_enable = true;
     if (http_started || httpd_start(&server, &config) != ESP_OK) {
         return;
     }
@@ -212,6 +340,7 @@ static void start_http(void)
     httpd_register_uri_handler(server, &status);
     httpd_register_uri_handler(server, &provision);
     httpd_register_uri_handler(server, &info);
+    httpd_register_uri_handler(server, &capture);
     http_started = true;
     ESP_LOGI(TAG, "http 80");
 }
@@ -224,10 +353,11 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (!sta_mode || id != WIFI_EVENT_STA_DISCONNECTED) {
         return;
     }
+    /* Chỉ dừng khi đang có mạng rồi mất; chưa vào được mạng thì vẫn thử bằng cáp được. */
+    if (ip_text[0] != 0) {
+        rail_motion_stop("wifi");
+    }
     ip_text[0] = 0;
-    motor_exec(1, "stop", 0);
-    motor_exec(2, "stop", 0);
-    motor_exec(3, "stop", 0);
     /* ponytail: nối lại sau 1 giây cố định, chưa có backoff. */
     vTaskDelay(pdMS_TO_TICKS(1000));
     esp_wifi_connect();
@@ -278,6 +408,8 @@ static void telemetry_task(void *arg)
                      device_code, device_code, mac_text, ip_text);
             post_json(url, body);
         }
+        rail_status_t rail;
+        rail_motion_status(&rail);
         snprintf(url, sizeof(url), "%s/api/telemetry", kiosk_url);
         snprintf(body, sizeof(body),
                  "{\"deviceCode\":\"%s\",\"mac\":\"%s\",\"ipAddress\":\"%s\","
@@ -286,7 +418,7 @@ static void telemetry_task(void *arg)
                  "{\"pin\":2,\"sensor\":\"m2\",\"val\":%d,\"unit\":\"run\"},"
                  "{\"pin\":3,\"sensor\":\"m3\",\"val\":%d,\"unit\":\"run\"}]}",
                  device_code, mac_text, ip_text,
-                 motor_running(1), motor_running(2), motor_running(3));
+                 rail.motor_on[0], rail.motor_on[1], rail.motor_on[2]);
         post_json(url, body);
     }
 }
@@ -298,13 +430,7 @@ void rail_net_start(void)
     uint8_t mac[6];
     wifi_init_config_t wifi_init = WIFI_INIT_CONFIG_DEFAULT();
     wifi_config_t wifi = {0};
-    esp_err_t nvs_err = nvs_flash_init();
 
-    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        nvs_err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(nvs_err);
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     snprintf(mac_text, sizeof(mac_text), "%02X:%02X:%02X:%02X:%02X:%02X",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);

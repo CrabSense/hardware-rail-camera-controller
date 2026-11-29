@@ -8,3 +8,8 @@ dependencies:
     version: ">=2.11,<3.0"
     rules:
       - if: "target in [esp32p4]"
+  # 2026-11-29 20:55 (+07): camera OV5647 qua cổng MIPI CSI.
+  espressif/esp_video:
+    version: "2.6.*"
+    rules:
+      - if: "target in [esp32p4]"

@@ -42,12 +42,24 @@ bool json_field(const char *body, const char *key, char *out, size_t out_len)
             return false;
         }
     } else {
+        /* 2026-11-29 20:55 (+07): nhận cả số âm và số lẻ, ví dụ -12.5 */
+        const char *digits;
         end = found;
+        if (*end == '-') {
+            end++;
+        }
+        digits = end;
         while (*end >= '0' && *end <= '9') {
             end++;
         }
-        if (end == found) {
+        if (end == digits) {
             return false;
+        }
+        if (*end == '.' && end[1] >= '0' && end[1] <= '9') {
+            end++;
+            while (*end >= '0' && *end <= '9') {
+                end++;
+            }
         }
     }
     len = (size_t)(end - found);
@@ -76,6 +88,10 @@ int main(void)
     assert(json_field(bare, "command", out, sizeof(out)) && strcmp(out, "fwd") == 0);
     assert(json_field(bare, "hz", out, sizeof(out)) && strcmp(out, "800") == 0);
     assert(json_field("{\"password\":\"\"}", "password", out, sizeof(out)) && out[0] == 0);
+    assert(json_field("{\"distance\":-12.5}", "distance", out, sizeof(out)) && strcmp(out, "-12.5") == 0);
+    assert(json_field("{\"maxX\":800.00,\"x\":3}", "x", out, sizeof(out)) && strcmp(out, "3") == 0);
+    assert(!json_field("{\"x\":-}", "x", out, sizeof(out)));
+    assert(!json_field("{\"x\":null}", "x", out, sizeof(out)));
     return 0;
 }
 #endif
