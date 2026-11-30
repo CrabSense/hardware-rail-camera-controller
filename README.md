@@ -56,6 +56,7 @@ Gõ lệnh qua cổng USB nối UART (cổng cho `monitor`), 115200. Thoát `mon
 | `speed 30`, `accel 100` | Tốc độ mm/s, tăng tốc mm/s² |
 | `max 800 600` | Hành trình tối đa X, Z (mm) |
 | `jogmax 100` | Đoạn tối đa mỗi lệnh khi chưa đặt gốc |
+| `zone 600 400`, `zone off` | Khóa hoặc mở vùng an toàn (từ gốc đến X, Z) |
 | `hold 1` | Giữ lực động cơ khi đứng yên và đã đặt gốc |
 | `lamppin N`, `lamp 1` | Chân đèn, bật tắt đèn |
 | `capture` | Chụp thử |
@@ -73,9 +74,28 @@ Cấu hình được lưu trên mạch. Gốc không được lưu.
 
 ## Gốc tọa độ
 
-Khung chưa có công tắc hành trình. Đưa cụm camera về góc gốc (bằng `jog`, hoặc đẩy tay khi động cơ
-đang thả) rồi gõ `setzero`. Phải đặt lại sau khi mất nguồn, bấm reset, chạy thử từng động cơ,
-đổi chiều, hoặc khi cụm bị đẩy lệch. Mạch không biết được khi động cơ mất bước.
+<!-- 2026-11-30 17:04 (+07): mất Wi-Fi, mất mạng hoặc lỗi chuyển động thì bắt đặt lại gốc. -->
+
+Khung chưa có công tắc hành trình. Đưa cụm camera về vạch gốc (bằng `jog`, hoặc đẩy tay khi động cơ
+đang thả) rồi gõ `setzero` hoặc bấm **Đặt gốc tại đây** trên web.
+
+Mạch tự bỏ gốc khi mất nguồn, bấm reset, **mất Wi-Fi**, chạy thử từng động cơ hoặc đổi chiều.
+Kiosk gửi `unzero` sau khi mất liên lạc với máy chủ hay mạch đủ lâu, hoặc sau lỗi chuyển động.
+Bỏ gốc thì động cơ được thả, khung không chạy theo tọa độ cho tới khi đặt gốc lại.
+
+Mạch **không biết** khi cụm bị đẩy lệch hoặc động cơ mất bước lúc điện và mạng vẫn bình thường.
+Gặp trường hợp đó phải bấm reset rồi đặt gốc lại.
+
+## Vùng an toàn
+
+<!-- 2026-11-30 17:10 (+07): khóa vùng an toàn trên mạch. -->
+
+`zone X Z` khóa vùng được chạy: từ gốc đến X, Z (mm). Mạch lưu lại, chỉ đặt được qua cáp USB.
+Máy chủ hoặc web gửi giới hạn lớn hơn cũng không vượt được, và chạy thử từng động cơ bị từ chối
+(cần chạy thử thì `zone off` trước).
+
+Vùng chỉ chặn được khi **đã đặt gốc**. Chưa có gốc thì mạch không biết đang ở đâu, chỉ giới hạn
+mỗi lệnh `jog` tối đa `jogmax`.
 
 ## Giao tiếp với kiosk
 
@@ -86,12 +106,12 @@ Chưa lưu Wi-Fi thì mạch phát mạng mở `RailCam-XXXX` tại `192.168.4.1
 |---|---|
 | `GET /api/info` | Mã thiết bị, địa chỉ, phiên bản |
 | `GET /api/status` | `m1..m3` và `rail`: `state, homed, x, z, lastId, result, error, camera, lamp` |
-| `POST /api/command` | `move, home, jog, setzero, stop, lamp`; chạy thử: `fwd, rev, stop, hz` kèm `channel` |
+| `POST /api/command` | `move, home, jog, setzero, unzero, stop, lamp`; chạy thử: `fwd, rev, stop, hz` kèm `channel` |
 | `GET /api/capture` | Một ảnh JPEG 1280×960; lỗi camera trả 503 |
 
 Ví dụ: `{"command":"move","id":"a1","x":100,"z":50,"speed":30,"maxX":800,"maxZ":600}`.
 Trả lời `{"success":true}` hoặc `{"success":false,"error":"no_origin|limit|busy|bad_request"}`.
-Lệnh trùng `id` với lệnh vừa nhận không làm khung chạy thêm. Mất Wi-Fi khi đang chạy thì khung dừng.
+Lệnh trùng `id` với lệnh vừa nhận không làm khung chạy thêm. Mất Wi-Fi thì khung dừng và bỏ gốc.
 
 Cứ 5 giây mạch gửi `/api/telemetry`, mỗi 15 giây gửi `/api/controllers/register` tới kiosk.
 

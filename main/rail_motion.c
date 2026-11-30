@@ -92,6 +92,9 @@ static void sanitize(rail_config_t *config)
         if (!(config->max_mm[axis] > 0.0f && config->max_mm[axis] <= 10000.0f)) {
             config->max_mm[axis] = safe.max_mm[axis];
         }
+        if (!(config->safe_mm[axis] >= 0.0f && config->safe_mm[axis] <= 10000.0f)) {
+            config->safe_mm[axis] = 0.0f;
+        }
     }
     if (!(config->accel >= 1.0f && config->accel <= 5000.0f)) {
         config->accel = safe.accel;
@@ -218,9 +221,19 @@ static void note_limits(float max_x, float max_z)
     }
 }
 
+// 2026-11-30 17:10 (+07): giới hạn thật là số nhỏ hơn giữa hành trình (máy chủ gửi) và khóa vùng an toàn.
+static float upper(int axis)
+{
+    float limit = cfg.max_mm[axis];
+    if (cfg.safe_mm[axis] > 0 && cfg.safe_mm[axis] < limit) {
+        limit = cfg.safe_mm[axis];
+    }
+    return limit;
+}
+
 static bool inside(int axis, float mm)
 {
-    return mm >= -0.01f && mm <= cfg.max_mm[axis] + 0.01f;
+    return mm >= -0.01f && mm <= upper(axis) + 0.01f;
 }
 
 const char *rail_motion_move(const char *id, float x, float z, float speed, float max_x, float max_z)
@@ -320,6 +333,24 @@ static void brake(int axis)
     }
 }
 
+// 2026-11-30 17:03 (+07): bỏ gốc (xem rail_motion.h). Dừng trước, gốc chỉ có lại sau setzero.
+void rail_motion_forget_zero(void)
+{
+    rail_hal_lock();
+    homed = false;
+    /* đang dừng vì lý do khác (ví dụ "wifi") thì giữ nguyên lý do đó */
+    if (any_running() && !stopping) {
+        stop_reason = NULL;
+        stopping = true;
+        for (int axis = 0; axis < RAIL_AXES; axis++) {
+            if (axes[axis].running) {
+                brake(axis);
+            }
+        }
+    }
+    rail_hal_unlock();
+}
+
 void rail_motion_stop(const char *why)
 {
     rail_hal_lock();
@@ -366,6 +397,9 @@ const char *rail_motion_motor(int motor, int direction)
                 a->mask &= ~bit;
             }
         }
+    } else if (cfg.safe_mm[RAIL_X] > 0 || cfg.safe_mm[RAIL_Z] > 0) {
+        // 2026-11-30 17:10 (+07): chạy thử không có đích nên không chặn được theo vùng: đã khóa vùng thì từ chối.
+        answer = "limit";
     } else if (rail_job) {
         answer = "busy";
     } else if (a->running) {

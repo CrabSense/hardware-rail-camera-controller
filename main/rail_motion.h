@@ -27,6 +27,9 @@ typedef struct {
     float jog_max;               /* quãng đường tối đa mỗi lệnh khi chưa đặt gốc */
     float speed;                 /* mm/s khi lệnh không ghi tốc độ */
     bool hold;                   /* giữ lực động cơ khi đứng yên và đã đặt gốc */
+    /* 2026-11-30 17:10 (+07): khóa vùng an toàn, chỉ đặt qua cáp USB, 0 là chưa khóa. Lệnh qua mạng
+     * không nới được. Phải nằm cuối cấu trúc để còn đọc được cấu hình đã lưu của bản trước. */
+    float safe_mm[RAIL_AXES];
 } rail_config_t;
 
 typedef struct {
@@ -56,6 +59,9 @@ const char *rail_motion_move(const char *id, float x, float z, float speed, floa
 const char *rail_motion_home(const char *id, float speed);
 const char *rail_motion_jog(const char *id, int axis, float distance, float speed, float max_x, float max_z);
 const char *rail_motion_set_zero(void);
+/* 2026-11-30 17:03 (+07): dừng nếu đang chạy và bỏ gốc. Dùng khi mất Wi-Fi, mất mạng hoặc lỗi:
+ * vị trí đang đếm không còn đáng tin vì cụm camera có thể đã bị di chuyển bằng tay. */
+void rail_motion_forget_zero(void);
 /* why = NULL: dừng theo lệnh. Ngược lại lượt chạy kết thúc với lỗi why. */
 void rail_motion_stop(const char *why);
 

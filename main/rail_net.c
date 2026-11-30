@@ -1,6 +1,7 @@
 /*
  * 2026-11-29 20:59 (+07): lệnh theo mm (move, home, jog, setzero, stop, lamp), trạng thái khung ray,
  * lấy ảnh qua /api/capture và dừng khung khi mất Wi-Fi.
+ * 2026-11-30 17:04 (+07): thêm lệnh unzero; mất Wi-Fi thì bỏ gốc.
  */
 #include <math.h>
 #include <stdio.h>
@@ -135,6 +136,11 @@ static const char *run_command(const char *body, const char *cmd)
     }
     if (strcmp(cmd, "setzero") == 0) {
         return rail_motion_set_zero();
+    }
+    // 2026-11-30 17:03 (+07): kiosk bắt bỏ gốc sau khi mất mạng hoặc lỗi chuyển động.
+    if (strcmp(cmd, "unzero") == 0) {
+        rail_motion_forget_zero();
+        return NULL;
     }
     if (strcmp(cmd, "stop") == 0 && !one_motor) {
         rail_motion_stop(NULL);
@@ -356,6 +362,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     /* Chỉ dừng khi đang có mạng rồi mất; chưa vào được mạng thì vẫn thử bằng cáp được. */
     if (ip_text[0] != 0) {
         rail_motion_stop("wifi");
+        // 2026-11-30 17:03 (+07): mất Wi-Fi thì bắt đặt lại gốc, kể cả khi khung đang đứng yên.
+        rail_motion_forget_zero();
     }
     ip_text[0] = 0;
     /* ponytail: nối lại sau 1 giây cố định, chưa có backoff. */

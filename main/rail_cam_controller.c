@@ -31,6 +31,7 @@ static const char *HELP =
     "cal x|z LENH DO_DUOC       hieu chinh spm: da lenh LENH mm, do duoc DO_DUOC mm\n"
     "speed N | accel N          toc do mm/s, tang toc mm/s2\n"
     "max X Z                    hanh trinh toi da (mm)\n"
+    "zone X Z | zone off        khoa vung an toan: tu goc den X, Z; lenh qua mang khong noi duoc\n"
     "jogmax N                   quang duong toi da khi chua dat goc (mm)\n"
     "hold 0|1                   giu luc dong co khi dung yen\n"
     "lamppin N                  chan den hong ngoai (-1 = khong co)\n"
@@ -57,6 +58,12 @@ static void print_status(void)
     printf("spm x %.3f z %.3f, speed %.1f, accel %.1f, max %.1f %.1f, jogmax %.1f, hold %d\n",
            c.spm[RAIL_X], c.spm[RAIL_Z], c.speed, c.accel,
            c.max_mm[RAIL_X], c.max_mm[RAIL_Z], c.jog_max, c.hold);
+    if (c.safe_mm[RAIL_X] > 0 || c.safe_mm[RAIL_Z] > 0) {
+        printf("vung an toan x %.1f z %.1f mm (da khoa, 0 = khong khoa truc do)\n",
+               c.safe_mm[RAIL_X], c.safe_mm[RAIL_Z]);
+    } else {
+        printf("vung an toan: chua khoa\n");
+    }
     printf("den chan %d %s, camera %s\n", rail_lamp_gpio(),
            rail_lamp_is_on() ? "bat" : "tat", rail_camera_ready() ? "san sang" : "KHONG CO");
 }
@@ -138,6 +145,16 @@ static bool handle_setting(char *word[], int count)
             return false;
         }
         c.invert[(int)a - 1] = b != 0;
+    } else if (strcmp(word[0], "zone") == 0 && count == 2 && strcmp(word[1], "off") == 0) {
+        // 2026-11-30 17:10 (+07): khóa vùng an toàn.
+        c.safe_mm[RAIL_X] = 0;
+        c.safe_mm[RAIL_Z] = 0;
+    } else if (strcmp(word[0], "zone") == 0 && count == 3) {
+        if (!to_number(word[1], &a) || !to_number(word[2], &b) || a <= 0 || b <= 0 || a > 10000 || b > 10000) {
+            return false;
+        }
+        c.safe_mm[RAIL_X] = a;
+        c.safe_mm[RAIL_Z] = b;
     } else if (strcmp(word[0], "max") == 0 && count == 3) {
         if (!to_number(word[1], &a) || !to_number(word[2], &b) || a <= 0 || b <= 0) {
             return false;

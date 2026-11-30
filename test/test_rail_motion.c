@@ -241,6 +241,60 @@ int main(void)
     rail_motion_tick(0.005f);
     assert(!hw.enabled);
 
+    /* 2026-11-30 17:03 (+07): mất Wi-Fi hoặc kiosk gửi unzero thì bỏ gốc, thả động cơ, phải setzero mới đi tiếp */
+    fresh();
+    rail_motion_set_zero();
+    rail_motion_forget_zero();
+    assert(!status().homed);
+    rail_motion_tick(0.005f);
+    assert(!hw.enabled);
+    same(rail_motion_move("u1", 10, 10, 0, 0, 0), "no_origin");
+    same(rail_motion_home("u2", 0), "no_origin");
+    same(rail_motion_jog("u3", RAIL_X, -50, 0, 0, 0), NULL);
+    run(30);
+    assert(fabsf(status().x + 50) < 0.001f);
+    same(rail_motion_set_zero(), NULL);
+    assert(status().homed && status().x == 0);
+
+    /* đang chạy mà mất Wi-Fi: vẫn báo lỗi wifi, mất gốc, không nhận lệnh về gốc */
+    same(rail_motion_move("u4", 500, 0, 100, 800, 600), NULL);
+    run(1);
+    rail_motion_stop("wifi");
+    rail_motion_forget_zero();
+    run(10);
+    s = status();
+    same(s.result, "error");
+    same(s.error, "wifi");
+    assert(!s.moving && !s.homed);
+    same(rail_motion_home("u5", 0), "no_origin");
+
+    /* 2026-11-30 17:10 (+07): khóa vùng an toàn, lệnh gửi giới hạn lớn hơn cũng không vượt được */
+    fresh();
+    rail_motion_get_config(&c);
+    c.safe_mm[RAIL_X] = 300;
+    c.safe_mm[RAIL_Z] = 200;
+    same(rail_motion_set_config(&c), NULL);
+    same(rail_motion_motor(1, 1), "limit");
+    rail_motion_set_zero();
+    same(rail_motion_move("z1", 301, 0, 0, 800, 600), "limit");
+    same(rail_motion_move("z2", 0, 201, 0, 800, 600), "limit");
+    same(rail_motion_jog("z3", RAIL_X, 301, 0, 800, 600), "limit");
+    same(rail_motion_jog("z4", RAIL_X, -1, 0, 800, 600), "limit");
+    same(rail_motion_move("z5", 300, 200, 100, 800, 600), NULL);
+    run(60);
+    assert(fabsf(status().x - 300) < 0.001f && fabsf(status().z - 200) < 0.001f);
+    /* máy chủ gửi giới hạn nhỏ hơn thì theo số nhỏ hơn */
+    same(rail_motion_move("z6", 280, 0, 0, 250, 600), "limit");
+    same(rail_motion_motor(1, 0), NULL);
+    rail_motion_get_config(&c);
+    c.safe_mm[RAIL_X] = 0;
+    c.safe_mm[RAIL_Z] = -3;
+    same(rail_motion_set_config(&c), NULL);
+    rail_motion_get_config(&c);
+    assert(c.safe_mm[RAIL_Z] == 0);
+    same(rail_motion_move("z7", 700, 0, 0, 800, 600), NULL);
+    run(60);
+
     puts("rail motion OK");
     return 0;
 }

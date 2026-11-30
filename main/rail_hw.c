@@ -2,6 +2,7 @@
  * 2026-11-29 20:52 (+07): chân, bộ định thời phát xung, đèn hồng ngoại và lưu cấu hình.
  * Một bộ định thời cho trục ngang, một cho trục đứng (hai động cơ đứng nhận cùng xung).
  */
+#include <stddef.h>
 #include "rail_hw.h"
 
 #include <string.h>
@@ -136,11 +137,14 @@ static void load_config(rail_config_t *config, int *lamp)
     int32_t pin = -1;
 
     rail_motion_defaults(config);
+    // 2026-11-30 17:10 (+07): cấu hình bản trước ngắn hơn (chưa có vùng an toàn) vẫn được đọc.
+    saved = *config;
     *lamp = -1;
     if (nvs_open("rail", NVS_READONLY, &handle) != ESP_OK) {
         return;
     }
-    if (nvs_get_blob(handle, "motion", &saved, &size) == ESP_OK && size == sizeof(saved)) {
+    if (nvs_get_blob(handle, "motion", &saved, &size) == ESP_OK
+            && (size == sizeof(saved) || size == offsetof(rail_config_t, safe_mm))) {
         *config = saved;
     }
     if (nvs_get_i32(handle, "lamp", &pin) == ESP_OK) {
