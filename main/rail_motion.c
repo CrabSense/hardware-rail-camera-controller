@@ -29,6 +29,9 @@ static rail_config_t cfg;
 static axis_t axes[RAIL_AXES];
 static float raw_hz[RAIL_MOTORS];
 static bool homed;
+static bool manual;
+static bool stall_on;
+static float stall_min_hz;
 static bool enabled;
 static char last_id[RAIL_ID_SIZE];
 static char result[8];
@@ -116,12 +119,16 @@ void rail_motion_init(const rail_config_t *config)
         raw_hz[i] = 1600.0f;
     }
     homed = false;
+    manual = false;
+    stall_on = false;
+    stall_min_hz = 0;
     stopping = false;
     stop_reason = NULL;
     last_id[0] = 0;
     result[0] = 0;
     error[0] = 0;
-    set_enabled(false);
+    // 2026-11-30 22:42 (+07): giữ lực ngay từ lúc khởi động, để không đẩy được bằng tay khi chưa vào chế độ chỉnh tay.
+    set_enabled(cfg.hold);
 }
 
 void rail_motion_get_config(rail_config_t *config)
@@ -183,27 +190,41 @@ static bool repeated(const char *id)
     return id != NULL && id[0] != 0 && strncmp(id, last_id, sizeof(last_id) - 1) == 0;
 }
 
+// 2026-11-30 22:42 (+07): tốc độ xung muốn đạt của một trục, từ mm/s hoặc phần trăm (số âm, xem RAIL_PERCENT).
+static float top_hz_for(int axis, float speed)
+{
+    if (speed < 0) {
+        return RAIL_MAX_HZ * clamp(-speed, 1, 100) / 100.0f;
+    }
+    return (speed > 0 ? speed : cfg.speed) * cfg.spm[axis];
+}
+
 /* Đi tới vị trí tuyệt đối tính bằng bước. Phải đang giữ khóa. */
-static void go_to(const char *id, const int32_t target[RAIL_AXES], float speed)
+static const char *go_to(const char *id, const int32_t target[RAIL_AXES], float speed)
 {
     int32_t delta[RAIL_AXES];
-    float mm_s = speed > 0 ? speed : cfg.speed;
 
-    begin(id);
     for (int axis = 0; axis < RAIL_AXES; axis++) {
         delta[axis] = target[axis] - axes[axis].position;
     }
-    if (delta[RAIL_X] == 0 && delta[RAIL_Z] == 0) {
+    bool still = delta[RAIL_X] == 0 && delta[RAIL_Z] == 0;
+    if (!still && !rail_hal_drivers_ready()) {
+        return "driver";
+    }
+    begin(id);
+    if (still) {
         copy(result, sizeof(result), "done");
-        return;
+        return NULL;
     }
     set_enabled(true);
+    rail_hal_stalls();      /* bỏ tín hiệu cũ */
     for (int axis = 0; axis < RAIL_AXES; axis++) {
         if (delta[axis] != 0) {
             start_axis(axis, delta[axis] > 0 ? delta[axis] : -delta[axis], delta[axis] > 0 ? 1 : -1,
-                       motors_of(axis), mm_s * cfg.spm[axis]);
+                       motors_of(axis), top_hz_for(axis, speed));
         }
     }
+    return NULL;
 }
 
 static int32_t to_steps(int axis, float mm)
@@ -242,6 +263,8 @@ const char *rail_motion_move(const char *id, float x, float z, float speed, floa
     rail_hal_lock();
     if (repeated(id)) {
         /* đã nhận lệnh này */
+    } else if (manual) {
+        answer = "manual";
     } else if (any_running()) {
         answer = "busy";
     } else if (!isfinite(x) || !isfinite(z)) {
@@ -254,7 +277,7 @@ const char *rail_motion_move(const char *id, float x, float z, float speed, floa
             answer = "limit";
         } else {
             int32_t target[RAIL_AXES] = { to_steps(RAIL_X, x), to_steps(RAIL_Z, z) };
-            go_to(id, target, speed);
+            answer = go_to(id, target, speed);
         }
     }
     rail_hal_unlock();
@@ -267,13 +290,15 @@ const char *rail_motion_home(const char *id, float speed)
     rail_hal_lock();
     if (repeated(id)) {
         /* đã nhận lệnh này */
+    } else if (manual) {
+        answer = "manual";
     } else if (any_running()) {
         answer = "busy";
     } else if (!homed) {
         answer = "no_origin";
     } else {
         int32_t target[RAIL_AXES] = { 0, 0 };
-        go_to(id, target, speed);
+        answer = go_to(id, target, speed);
     }
     rail_hal_unlock();
     return answer;
@@ -285,6 +310,8 @@ const char *rail_motion_jog(const char *id, int axis, float distance, float spee
     rail_hal_lock();
     if (repeated(id)) {
         /* đã nhận lệnh này */
+    } else if (manual) {
+        answer = "manual";
     } else if (any_running()) {
         answer = "busy";
     } else if ((axis != RAIL_X && axis != RAIL_Z) || !isfinite(distance) || distance == 0) {
@@ -297,7 +324,7 @@ const char *rail_motion_jog(const char *id, int axis, float distance, float spee
         } else {
             int32_t target[RAIL_AXES] = { axes[RAIL_X].position, axes[RAIL_Z].position };
             target[axis] += to_steps(axis, distance);
-            go_to(id, target, speed);
+            answer = go_to(id, target, speed);
         }
     }
     rail_hal_unlock();
@@ -314,11 +341,38 @@ const char *rail_motion_set_zero(void)
         axes[RAIL_X].position = 0;
         axes[RAIL_Z].position = 0;
         homed = true;
+        manual = false;
         begin("setzero");
         set_enabled(cfg.hold);
     }
     rail_hal_unlock();
     return answer;
+}
+
+// 2026-11-30 22:42 (+07): chế độ chỉnh tay (xem rail_motion.h).
+const char *rail_motion_manual(bool on)
+{
+    const char *answer = NULL;
+    rail_hal_lock();
+    if (any_running()) {
+        answer = "busy";
+    } else {
+        manual = on;
+        if (on) {
+            homed = false;
+        }
+        set_enabled(!manual && cfg.hold);
+    }
+    rail_hal_unlock();
+    return answer;
+}
+
+void rail_motion_set_stall(bool on, int min_hz)
+{
+    rail_hal_lock();
+    stall_on = on;
+    stall_min_hz = (float)min_hz;
+    rail_hal_unlock();
 }
 
 /* Rút đích về đúng quãng phanh từ tốc độ hiện tại. */
@@ -400,16 +454,21 @@ const char *rail_motion_motor(int motor, int direction)
     } else if (cfg.safe_mm[RAIL_X] > 0 || cfg.safe_mm[RAIL_Z] > 0) {
         // 2026-11-30 17:10 (+07): chạy thử không có đích nên không chặn được theo vùng: đã khóa vùng thì từ chối.
         answer = "limit";
+    } else if (manual) {
+        answer = "manual";
     } else if (rail_job) {
         answer = "busy";
     } else if (a->running) {
         /* thêm động cơ thứ hai của trục đứng: dùng chung nhịp xung */
         rail_hal_direction(index, (direction > 0) != cfg.invert[index] ? 0 : 1);
         a->mask |= bit;
+    } else if (!rail_hal_drivers_ready()) {
+        answer = "driver";
     } else {
         homed = false;
         begin("manual");
         set_enabled(true);
+        rail_hal_stalls();
         start_axis(axis, ENDLESS, direction > 0 ? 1 : -1, bit, raw_hz[index]);
     }
     rail_hal_unlock();
@@ -437,6 +496,7 @@ void rail_motion_status(rail_status_t *status)
     memset(status, 0, sizeof(*status));
     status->moving = any_running();
     status->homed = homed;
+    status->manual = manual;
     status->x = axes[RAIL_X].position / cfg.spm[RAIL_X];
     status->z = axes[RAIL_Z].position / cfg.spm[RAIL_Z];
     copy(status->last_id, sizeof(status->last_id), last_id);
@@ -451,9 +511,37 @@ void rail_motion_status(rail_status_t *status)
     rail_hal_unlock();
 }
 
+// 2026-11-30 22:42 (+07): kẹt hoặc chạm cuối ray: dừng ngay (không phanh dài để khỏi ép thêm), bỏ gốc vì đã mất bước.
+static void check_stall(void)
+{
+    unsigned hit = rail_hal_stalls();
+    bool stalled = false;
+    if (!stall_on || hit == 0) {
+        return;
+    }
+    for (int axis = 0; axis < RAIL_AXES; axis++) {
+        const axis_t *a = &axes[axis];
+        if (a->running && (a->mask & hit) && a->done >= RAIL_STALL_SKIP && a->hz >= stall_min_hz) {
+            stalled = true;
+        }
+    }
+    if (!stalled) {
+        return;
+    }
+    homed = false;
+    stopping = true;
+    stop_reason = "stall";
+    for (int axis = 0; axis < RAIL_AXES; axis++) {
+        if (axes[axis].running && axes[axis].done + 1 < axes[axis].target) {
+            axes[axis].target = axes[axis].done + 1;
+        }
+    }
+}
+
 void rail_motion_tick(float seconds)
 {
     rail_hal_lock();
+    check_stall();
     for (int axis = 0; axis < RAIL_AXES; axis++) {
         axis_t *a = &axes[axis];
         if (!a->running) {
@@ -476,8 +564,10 @@ void rail_motion_tick(float seconds)
         a->hz = hz;
         rail_hal_speed(axis, (uint32_t)hz);
     }
-    if (!any_running() && enabled && !(cfg.hold && homed)) {
-        set_enabled(false);
+    // 2026-11-30 22:42 (+07): ngoài chế độ chỉnh tay thì luôn giữ lực, kể cả khi chưa đặt gốc (hold 0 để tắt).
+    bool want = any_running() || (cfg.hold && !manual);
+    if (want != enabled) {
+        set_enabled(want);
     }
     rail_hal_unlock();
 }

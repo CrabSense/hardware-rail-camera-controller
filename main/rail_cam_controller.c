@@ -1,6 +1,7 @@
 /*
  * 2026-11-29 20:59 (+07): khởi động mạch khung ray và nhận lệnh gõ qua cáp USB.
  * Chuyển động ở rail_motion.c, phần cứng ở rail_hw.c, camera ở rail_camera.c, mạng ở rail_net.c.
+ * 2026-11-30 22:43 (+07): lệnh chỉnh tay (manual) và phát hiện kẹt TMC2209 (stall, stallpins, stallthr, sgtest).
  */
 #include <math.h>
 #include <stdio.h>
@@ -14,8 +15,9 @@
 #include "rail_hw.h"
 #include "rail_motion.h"
 #include "rail_net.h"
+#include "rail_tmc.h"
 
-#define WORDS 4
+#define WORDS 6
 
 static const char *HELP =
     "status                     xem trang thai va cau hinh\n"
@@ -34,6 +36,12 @@ static const char *HELP =
     "zone X Z | zone off        khoa vung an toan: tu goc den X, Z; lenh qua mang khong noi duoc\n"
     "jogmax N                   quang duong toi da khi chua dat goc (mm)\n"
     "hold 0|1                   giu luc dong co khi dung yen\n"
+    "manual on|off              chinh tay: nha luc de day bang tay (mat goc)\n"
+    "stallpins TX RX D1 D2 D3   chan UART va DIAG noi toi 3 TMC2209\n"
+    "stallpins off              bo noi UART (tra MS1, MS2 ve GND)\n"
+    "sgtest x|z D P             chay D mm o P % va do tai de chon nguong\n"
+    "stallthr 1|2|3 N           nguong ket 0..255, cao hon thi nhay hon\n"
+    "stall on|off|check         bat, tat phat hien ket; kiem tra 3 driver\n"
     "lamppin N                  chan den hong ngoai (-1 = khong co)\n"
     "lamp 0|1                   tat, bat den\n"
     "capture                    chup thu mot anh\n"
@@ -64,6 +72,8 @@ static void print_status(void)
     } else {
         printf("vung an toan: chua khoa\n");
     }
+    rail_tmc_describe(net, sizeof(net));
+    printf("%s%s\n", net, s.manual ? " | DANG CHINH TAY (dong co nha luc)" : "");
     printf("den chan %d %s, camera %s\n", rail_lamp_gpio(),
            rail_lamp_is_on() ? "bat" : "tat", rail_camera_ready() ? "san sang" : "KHONG CO");
 }
@@ -97,6 +107,10 @@ static void answer(const char *error)
         printf("loi: chua dat goc. Dua cum camera ve goc roi go setzero\n");
     } else if (strcmp(error, "limit") == 0) {
         printf("loi: vuot gioi han (xem max, jogmax)\n");
+    } else if (strcmp(error, "manual") == 0) {
+        printf("loi: dang chinh tay, go manual off hoac setzero\n");
+    } else if (strcmp(error, "driver") == 0) {
+        printf("loi: TMC2209 khong tra loi (kiem tra nguon dong co, day UART; go stall check)\n");
     } else if (strcmp(error, "busy") == 0) {
         printf("loi: dang chay, go stop truoc\n");
     } else {
@@ -112,6 +126,60 @@ static void save_config(const rail_config_t *config)
         print_status();
     } else {
         answer(error);
+    }
+}
+
+static void report(const char *error)
+{
+    printf(error == NULL ? "ok\n" : "loi: %s\n", error);
+}
+
+// 2026-11-30 22:43 (+07): chạy thử không dừng khi kẹt, đo SG_RESULT ở quãng giữa để gợi ý ngưỡng.
+static void measure_load(int axis, float distance, float percent)
+{
+    static int samples[RAIL_MOTORS][200];
+    int count = 0;
+    rail_status_t s;
+
+    if (!rail_tmc_has_pins()) {
+        printf("chua khai chan (stallpins)\n");
+        return;
+    }
+    rail_tmc_measuring(true);
+    const char *error = rail_motion_jog(NULL, axis, distance, RAIL_PERCENT(percent), 0, 0);
+    if (error == NULL) {
+        do {
+            vTaskDelay(pdMS_TO_TICKS(30));
+            for (int i = 0; i < RAIL_MOTORS && count < 200; i++) {
+                samples[i][count] = rail_tmc_load(i);
+            }
+            if (count < 200) {
+                count++;
+            }
+            rail_motion_status(&s);
+        } while (s.moving);
+    }
+    rail_tmc_measuring(false);
+    if (error != NULL) {
+        answer(error);
+        return;
+    }
+    for (int i = 0; i < RAIL_MOTORS; i++) {
+        if ((axis == RAIL_X) != (i == 0)) {
+            continue;
+        }
+        int low = -1;
+        /* bỏ một phần tư đầu và cuối là lúc tăng, giảm tốc */
+        for (int n = count / 4; n < count - count / 4; n++) {
+            if (samples[i][n] >= 0 && (low < 0 || samples[i][n] < low)) {
+                low = samples[i][n];
+            }
+        }
+        if (low < 0 || count < 8) {
+            printf("dong co %d: khong du so do (chay dai hon hoac kiem tra stall check)\n", i + 1);
+        } else {
+            printf("dong co %d: tai thap nhat %d, thu: stallthr %d %d\n", i + 1, low, i + 1, low / 4);
+        }
     }
 }
 
@@ -198,6 +266,38 @@ static bool handle_words(char *word[], int count)
     } else if (strcmp(word[0], "jog") == 0 && count == 3
                && to_axis(word[1]) >= 0 && to_number(word[2], &a)) {
         answer(rail_motion_jog(NULL, to_axis(word[1]), a, 0, 0, 0));
+    } else if (strcmp(word[0], "manual") == 0 && count == 2
+               && (strcmp(word[1], "on") == 0 || strcmp(word[1], "off") == 0)) {
+        answer(rail_motion_manual(strcmp(word[1], "on") == 0));
+    } else if (strcmp(word[0], "stallpins") == 0 && count == 2 && strcmp(word[1], "off") == 0) {
+        report(rail_tmc_remove_pins());
+    } else if (strcmp(word[0], "stallpins") == 0 && count == 6) {
+        int pin[5];
+        for (int i = 0; i < 5; i++) {
+            if (!to_number(word[i + 1], &a)) {
+                return false;
+            }
+            pin[i] = (int)a;
+        }
+        report(rail_tmc_set_pins(pin[0], pin[1], &pin[2]));
+    } else if (strcmp(word[0], "stallthr") == 0 && count == 3
+               && to_number(word[1], &a) && to_number(word[2], &b)) {
+        report(rail_tmc_set_threshold((int)a, (int)b));
+    } else if (strcmp(word[0], "stall") == 0 && count == 2 && strcmp(word[1], "check") == 0) {
+        if (!rail_tmc_has_pins()) {
+            printf("chua khai chan (stallpins)\n");
+        } else {
+            unsigned missing = rail_tmc_configure();
+            for (int i = 0; i < RAIL_MOTORS; i++) {
+                printf("driver %d: %s\n", i + 1, (missing & (1u << i)) ? "KHONG TRA LOI" : "ok");
+            }
+        }
+    } else if (strcmp(word[0], "stall") == 0 && count == 2
+               && (strcmp(word[1], "on") == 0 || strcmp(word[1], "off") == 0)) {
+        report(rail_tmc_set_enabled(strcmp(word[1], "on") == 0));
+    } else if (strcmp(word[0], "sgtest") == 0 && count == 4 && to_axis(word[1]) >= 0
+               && to_number(word[2], &a) && to_number(word[3], &b) && b >= 1 && b <= 100) {
+        measure_load(to_axis(word[1]), a, b);
     } else if (strcmp(word[0], "lamp") == 0 && count == 2 && to_number(word[1], &a)) {
         rail_lamp(a != 0);
         printf(rail_lamp_gpio() < 0 ? "chua dat chan den (lamppin N)\n" : "ok\n");
@@ -318,6 +418,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err);
 
     rail_hw_start();
+    rail_tmc_start();
     /* Lệnh gõ qua cáp chạy trước, để vẫn thử được khi camera hoặc mạng gặp lỗi. */
     xTaskCreate(command_task, "cmd", 6144, NULL, 5, NULL);
     rail_camera_start();

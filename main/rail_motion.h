@@ -18,6 +18,11 @@
 #define RAIL_MIN_HZ      50
 #define RAIL_MAX_HZ      8000
 #define RAIL_START_HZ    200
+/* 2026-11-30 22:42 (+07): tốc độ theo phần trăm. Đối số speed: > 0 là mm/s, 0 là dùng cấu hình,
+ * RAIL_PERCENT(p) là p % tốc độ tối đa của từng trục (100 % = RAIL_MAX_HZ xung/giây). */
+#define RAIL_PERCENT(p)  (-(float)(p))
+/* 2026-11-30 22:42 (+07): bỏ qua tín hiệu kẹt trong số bước đầu tiên của mỗi lượt (đang lấy đà). */
+#define RAIL_STALL_SKIP  320
 
 typedef struct {
     float spm[RAIL_AXES];        /* số bước trên một mm */
@@ -26,7 +31,7 @@ typedef struct {
     float max_mm[RAIL_AXES];     /* hành trình tối đa, máy chủ gửi kèm lệnh */
     float jog_max;               /* quãng đường tối đa mỗi lệnh khi chưa đặt gốc */
     float speed;                 /* mm/s khi lệnh không ghi tốc độ */
-    bool hold;                   /* giữ lực động cơ khi đứng yên và đã đặt gốc */
+    bool hold;                   /* 2026-11-30 22:43: giữ lực khi đứng yên, trừ lúc chỉnh tay */
     /* 2026-11-30 17:10 (+07): khóa vùng an toàn, chỉ đặt qua cáp USB, 0 là chưa khóa. Lệnh qua mạng
      * không nới được. Phải nằm cuối cấu trúc để còn đọc được cấu hình đã lưu của bản trước. */
     float safe_mm[RAIL_AXES];
@@ -35,6 +40,7 @@ typedef struct {
 typedef struct {
     bool moving;
     bool homed;
+    bool manual;                 /* đang chỉnh tay: động cơ nhả lực */
     float x;
     float z;
     char last_id[RAIL_ID_SIZE];
@@ -51,8 +57,8 @@ const char *rail_motion_set_config(const rail_config_t *config);
 
 /*
  * Các lệnh trả NULL khi nhận, ngược lại trả mã lỗi:
- * "busy", "no_origin", "limit", "bad_request".
- * speed, max_x, max_z <= 0 thì dùng giá trị trong cấu hình.
+ * "busy", "no_origin", "limit", "bad_request", "manual" (đang chỉnh tay), "driver" (TMC2209 không trả lời).
+ * speed = 0 và max_x, max_z <= 0 thì dùng giá trị trong cấu hình.
  * Lệnh trùng mã với lệnh vừa nhận không làm khung chạy thêm.
  */
 const char *rail_motion_move(const char *id, float x, float z, float speed, float max_x, float max_z);
@@ -62,6 +68,11 @@ const char *rail_motion_set_zero(void);
 /* 2026-11-30 17:03 (+07): dừng nếu đang chạy và bỏ gốc. Dùng khi mất Wi-Fi, mất mạng hoặc lỗi:
  * vị trí đang đếm không còn đáng tin vì cụm camera có thể đã bị di chuyển bằng tay. */
 void rail_motion_forget_zero(void);
+/* 2026-11-30 22:42 (+07): chế độ chỉnh tay. Bật: nhả lực cả ba động cơ, bỏ gốc, không nhận lệnh chạy.
+ * Tắt (hoặc set_zero): giữ lực trở lại. Trả "busy" khi đang chạy. */
+const char *rail_motion_manual(bool on);
+/* 2026-11-30 22:42 (+07): dừng ngay khi TMC2209 báo kẹt (chân DIAG), lúc trục đang chạy từ min_hz trở lên. */
+void rail_motion_set_stall(bool on, int min_hz);
 /* why = NULL: dừng theo lệnh. Ngược lại lượt chạy kết thúc với lỗi why. */
 void rail_motion_stop(const char *why);
 
@@ -88,3 +99,7 @@ void rail_hal_direction(int motor_index, int level);
 void rail_hal_start(int axis, uint32_t hz);
 void rail_hal_speed(int axis, uint32_t hz);
 void rail_hal_enable(bool on);
+/* 2026-11-30 22:42 (+07): các động cơ vừa báo kẹt kể từ lần hỏi trước (bit 0 = động cơ 1). */
+unsigned rail_hal_stalls(void);
+/* false khi đang bật phát hiện kẹt mà driver chưa cấu hình được: không cho chạy. */
+bool rail_hal_drivers_ready(void);

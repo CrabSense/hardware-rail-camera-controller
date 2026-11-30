@@ -2,6 +2,7 @@
  * 2026-11-29 20:59 (+07): lệnh theo mm (move, home, jog, setzero, stop, lamp), trạng thái khung ray,
  * lấy ảnh qua /api/capture và dừng khung khi mất Wi-Fi.
  * 2026-11-30 17:04 (+07): thêm lệnh unzero; mất Wi-Fi thì bỏ gốc.
+ * 2026-11-30 22:42 (+07): tốc độ theo phần trăm ("percent"), lệnh manual (chỉnh tay).
  */
 #include <math.h>
 #include <stdio.h>
@@ -104,6 +105,7 @@ static const char *run_command(const char *body, const char *cmd)
     float max_z = 0;
     float channel = 0;
     float value = 0;
+    float percent = 0;
 
     if (!json_field(body, "id", id, sizeof(id))) {
         id[0] = 0;
@@ -114,6 +116,13 @@ static const char *run_command(const char *body, const char *cmd)
         }
     }
     number(body, "speed", &speed);
+    /* 2026-11-30 22:42 (+07): phần trăm được ưu tiên hơn mm/s. Số âm gửi lên bị bỏ qua. */
+    if (speed < 0) {
+        speed = 0;
+    }
+    if (number(body, "percent", &percent) && percent >= 1) {
+        speed = RAIL_PERCENT(percent > 100 ? 100 : percent);
+    }
     number(body, "maxX", &max_x);
     number(body, "maxZ", &max_z);
     bool one_motor = number(body, "channel", &channel);
@@ -141,6 +150,12 @@ static const char *run_command(const char *body, const char *cmd)
     if (strcmp(cmd, "unzero") == 0) {
         rail_motion_forget_zero();
         return NULL;
+    }
+    if (strcmp(cmd, "manual") == 0) {
+        if (!number(body, "on", &value)) {
+            return "bad_request";
+        }
+        return rail_motion_manual(value != 0);
     }
     if (strcmp(cmd, "stop") == 0 && !one_motor) {
         rail_motion_stop(NULL);
@@ -202,7 +217,7 @@ static esp_err_t command_post(httpd_req_t *req)
 
 static esp_err_t status_get(httpd_req_t *req)
 {
-    char body[384];
+    char body[420];
     rail_status_t rail;
 
     rail_motion_status(&rail);
@@ -210,12 +225,13 @@ static esp_err_t status_get(httpd_req_t *req)
              "{\"deviceCode\":\"%s\",\"ip\":\"%s\",\"m1\":%d,\"m2\":%d,\"m3\":%d,"
              "\"rail\":{\"state\":\"%s\",\"homed\":%s,\"x\":%.2f,\"z\":%.2f,"
              "\"lastId\":\"%s\",\"result\":\"%s\",\"error\":\"%s\","
-             "\"camera\":%s,\"lamp\":%s}}",
+             "\"camera\":%s,\"lamp\":%s,\"manual\":%s}}",
              device_code, ip_text,
              rail.motor_on[0], rail.motor_on[1], rail.motor_on[2],
              rail.moving ? "moving" : "idle", rail.homed ? "true" : "false", rail.x, rail.z,
              rail.last_id, rail.result, rail.error,
-             rail_camera_ready() ? "true" : "false", rail_lamp_is_on() ? "true" : "false");
+             rail_camera_ready() ? "true" : "false", rail_lamp_is_on() ? "true" : "false",
+             rail.manual ? "true" : "false");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, body);
 }

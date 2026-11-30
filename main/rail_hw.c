@@ -17,6 +17,7 @@
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "rail_motion.h"
+#include "rail_tmc.h"
 
 #define MOTOR_EN_GPIO 32
 #define TIMER_HZ      1000000
@@ -183,7 +184,7 @@ static bool pin_taken(int pin)
 
 bool rail_lamp_pin(int pin)
 {
-    if (pin != -1 && (!GPIO_IS_VALID_OUTPUT_GPIO(pin) || pin_taken(pin))) {
+    if (pin != -1 && (!GPIO_IS_VALID_OUTPUT_GPIO(pin) || pin_taken(pin) || rail_tmc_uses_pin(pin))) {
         return false;
     }
     if (lamp_gpio >= 0) {
@@ -198,6 +199,13 @@ bool rail_lamp_pin(int pin)
         gpio_set_level(pin, 0);
     }
     return true;
+}
+
+// 2026-11-30 22:43 (+07): loại thêm chân đèn, chân USB và chân khởi động/cáp nạp của ESP32-P4 (24, 25, 34..38).
+bool rail_pin_free(int pin)
+{
+    return GPIO_IS_VALID_OUTPUT_GPIO(pin) && !pin_taken(pin) && pin != lamp_gpio
+           && pin != 24 && pin != 25 && !(pin >= 34 && pin <= 38);
 }
 
 int rail_lamp_gpio(void)

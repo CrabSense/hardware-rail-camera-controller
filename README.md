@@ -119,5 +119,29 @@ Cứ 5 giây mạch gửi `/api/telemetry`, mỗi 15 giây gửi `/api/controlle
 
 ```text
 gcc -Wall -Imain test/test_rail_motion.c main/rail_motion.c -lm -o rail_test && ./rail_test
+gcc -Wall -Imain test/test_rail_tmc.c main/rail_tmc_frame.c -o tmc_test && ./tmc_test
 gcc -Wall -DJSON_FIELD_TEST main/json_field.c -o json_test && ./json_test
 ```
+
+## Chỉnh tay và phát hiện kẹt (2026-11-30 22:50)
+
+- Ngoài chế độ chỉnh tay, động cơ luôn được cấp điện giữ lực, kể cả khi chưa đặt gốc (`hold 0` để tắt). Mất nguồn thì không còn lực giữ.
+- `manual on` nhả lực để đẩy bằng tay, bỏ gốc, không nhận lệnh chạy. `manual off` hoặc `setzero` giữ lực lại. **Đỡ trục đứng trước khi bật.**
+- Lệnh mạng: `{"command":"manual","on":1}`; tốc độ theo phần trăm: `"percent":1..100` (100 % = 8000 xung/giây mỗi trục).
+
+### Phát hiện kẹt bằng TMC2209 (mặc định tắt)
+
+| TMC2209 | Nối |
+|---|---|
+| PDN_UART cả ba | Chân RX của mạch, và chân TX qua điện trở 1 kΩ |
+| Địa chỉ driver 1 (ngang) | MS1 = GND, MS2 = GND |
+| Địa chỉ driver 2 | MS1 = VIO, MS2 = GND |
+| Địa chỉ driver 3 | MS1 = GND, MS2 = VIO |
+| DIAG mỗi driver | Một chân vào riêng của mạch |
+
+1. `stallpins TX RX DIAG1 DIAG2 DIAG3` (chọn chân còn trống trên hàng chân của mạch), rồi `stall check`.
+2. Với khung chạy thông thoáng: `sgtest x 40 20`, `sgtest z 20 40`; đặt `stallthr 1 N`, `stallthr 2 N`, `stallthr 3 N` theo gợi ý.
+3. `stall on`. Thử giữ nhẹ cụm camera khi đang chạy: khung phải dừng và báo `error stall`.
+
+Ngưỡng cao thì nhạy hơn. Chỉ phát hiện khi chạy từ 600 xung/giây (khoảng 8 % tốc độ) và sau 320 bước đầu.
+Đã nối UART thì bắt buộc giữ `stallpins`; muốn bỏ thì `stallpins off` và trả MS1, MS2 về GND.

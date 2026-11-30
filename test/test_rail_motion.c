@@ -1,5 +1,6 @@
 /*
  * 2026-11-29 20:59 (+07): thử phần chuyển động trên máy tính với phần cứng giả.
+ * 2026-11-30 22:45 (+07): thêm chỉnh tay, tốc độ phần trăm, phát hiện kẹt.
  *   gcc -Wall -Wextra -Imain test/test_rail_motion.c main/rail_motion.c -lm -o /tmp/rail_test && /tmp/rail_test
  */
 #include <assert.h>
@@ -42,6 +43,10 @@ void rail_hal_speed(int axis, uint32_t hz)
     }
 }
 void rail_hal_enable(bool on) { hw.enabled = on; }
+static unsigned stalls;
+static bool drivers_ok = true;
+unsigned rail_hal_stalls(void) { unsigned hit = stalls; stalls = 0; return hit; }
+bool rail_hal_drivers_ready(void) { return drivers_ok; }
 
 /* Chạy mô phỏng tối đa seconds giây, dừng sớm khi mọi trục đã đứng. */
 static double run(double seconds)
@@ -177,7 +182,7 @@ int main(void)
     run(10);
     same(status().result, "stopped");
 
-    /* chưa đặt gốc chỉ được đi từng đoạn ngắn, và thả động cơ khi xong */
+    /* chưa đặt gốc chỉ được đi từng đoạn ngắn; xong vẫn giữ lực */
     fresh();
     same(rail_motion_jog("j1", RAIL_X, 101, 0, 0, 0), "limit");
     same(rail_motion_jog("j2", 2, 5, 0, 0, 0), "bad_request");
@@ -186,7 +191,7 @@ int main(void)
     run(30);
     assert(fabsf(status().x + 20) < 0.001f && !status().homed);
     rail_motion_tick(0.005f);
-    assert(!hw.enabled);
+    assert(hw.enabled);
 
     /* chạy thử từng động cơ làm mất gốc; hai động cơ đứng chung nhịp */
     fresh();
@@ -206,7 +211,7 @@ int main(void)
     same(rail_motion_motor(3, 0), NULL);
     same(rail_motion_motor(1, 0), NULL);
     run(10);
-    assert(!status().moving && !hw.enabled);
+    assert(!status().moving && hw.enabled);
     same(rail_motion_motor(4, 1), "bad_request");
 
     /* đang chạy theo mm thì không chạy thử; dừng một động cơ là dừng cả lượt */
@@ -241,13 +246,13 @@ int main(void)
     rail_motion_tick(0.005f);
     assert(!hw.enabled);
 
-    /* 2026-11-30 17:03 (+07): mất Wi-Fi hoặc kiosk gửi unzero thì bỏ gốc, thả động cơ, phải setzero mới đi tiếp */
+    /* 2026-11-30 17:03 (+07): mất Wi-Fi hoặc kiosk gửi unzero thì bỏ gốc, phải setzero mới đi tiếp; vẫn giữ lực */
     fresh();
     rail_motion_set_zero();
     rail_motion_forget_zero();
     assert(!status().homed);
     rail_motion_tick(0.005f);
-    assert(!hw.enabled);
+    assert(hw.enabled);
     same(rail_motion_move("u1", 10, 10, 0, 0, 0), "no_origin");
     same(rail_motion_home("u2", 0), "no_origin");
     same(rail_motion_jog("u3", RAIL_X, -50, 0, 0, 0), NULL);
@@ -293,6 +298,91 @@ int main(void)
     rail_motion_get_config(&c);
     assert(c.safe_mm[RAIL_Z] == 0);
     same(rail_motion_move("z7", 700, 0, 0, 800, 600), NULL);
+    run(60);
+
+    /* 2026-11-30 22:45 (+07): giữ lực ngay khi khởi động; chỉnh tay thì nhả, mất gốc, không nhận lệnh chạy */
+    fresh();
+    assert(hw.enabled && !status().manual);
+    rail_motion_set_zero();
+    same(rail_motion_manual(true), NULL);
+    assert(!hw.enabled && status().manual && !status().homed);
+    rail_motion_tick(0.005f);
+    assert(!hw.enabled);
+    same(rail_motion_move("h1", 10, 10, 0, 0, 0), "manual");
+    same(rail_motion_home("h2", 0), "manual");
+    same(rail_motion_jog("h3", RAIL_X, 5, 0, 0, 0), "manual");
+    same(rail_motion_motor(1, 1), "manual");
+    same(rail_motion_manual(false), NULL);
+    assert(hw.enabled && !status().manual && !status().homed);
+    same(rail_motion_manual(true), NULL);
+    same(rail_motion_set_zero(), NULL);
+    assert(hw.enabled && !status().manual && status().homed);
+    same(rail_motion_move("h4", 200, 0, 50, 800, 600), NULL);
+    same(rail_motion_manual(true), "busy");
+    run(60);
+
+    /* tốc độ phần trăm: mỗi trục theo mức tối đa của chính nó */
+    fresh();
+    rail_motion_set_zero();
+    hw.peak = 0;
+    same(rail_motion_move("p1", 0, 100, RAIL_PERCENT(50), 800, 600), NULL);
+    run(60);
+    assert(hw.peak == RAIL_MAX_HZ / 2);
+    hw.peak = 0;
+    same(rail_motion_move("p2", 600, 100, RAIL_PERCENT(100), 800, 600), NULL);
+    run(60);
+    assert(hw.peak == RAIL_MAX_HZ);
+    hw.peak = 0;
+    same(rail_motion_move("p3", 590, 100, RAIL_PERCENT(250), 800, 600), NULL);
+    run(60);
+    assert(hw.peak <= RAIL_MAX_HZ);
+    same(rail_motion_move("p4", 589, 100, RAIL_PERCENT(1), 800, 600), NULL);
+    assert(hw.first == RAIL_MAX_HZ / 100);
+    run(60);
+    same(status().result, "done");
+
+    /* phát hiện kẹt: tắt thì bỏ qua; bật thì dừng ngay, mất gốc, báo lỗi */
+    fresh();
+    rail_motion_set_zero();
+    same(rail_motion_move("k0", 100, 0, 50, 800, 600), NULL);
+    run(1);
+    stalls = 1;
+    run(60);
+    same(status().result, "done");
+    rail_motion_set_stall(true, 600);
+    same(rail_motion_move("k1", 500, 300, 50, 800, 600), NULL);
+    stalls = 1;                                   /* vừa chạy, đang lấy đà: bỏ qua */
+    run(0.02);
+    assert(status().moving && status().homed);
+    run(1.5);
+    stalls = 0x1u << 2;                           /* một động cơ đứng kẹt */
+    float at_x = status().x;
+    run(0.05);
+    s = status();
+    assert(!s.moving && !s.homed && s.x - at_x < 5);
+    same(s.result, "error");
+    same(s.error, "stall");
+    assert(hw.enabled);
+    /* động cơ của trục không chạy thì không tính; chạy quá chậm cũng không tính */
+    rail_motion_set_zero();
+    same(rail_motion_jog("k2", RAIL_X, 100, 50, 800, 600), NULL);
+    run(1);
+    stalls = 0x6;
+    run(60);
+    same(status().result, "done");
+    same(rail_motion_jog("k3", RAIL_X, 40, 5, 800, 600), NULL);
+    run(3);
+    stalls = 1;
+    run(60);
+    same(status().result, "done");
+
+    /* driver không trả lời thì không chạy, mã lệnh không bị ghi nhận */
+    drivers_ok = false;
+    same(rail_motion_jog("d1", RAIL_X, 5, 0, 800, 600), "driver");
+    same(rail_motion_motor(1, 1), "driver");
+    assert(!status().moving && strcmp(status().last_id, "d1") != 0);
+    drivers_ok = true;
+    same(rail_motion_jog("d1", RAIL_X, 5, 0, 800, 600), NULL);
     run(60);
 
     puts("rail motion OK");
