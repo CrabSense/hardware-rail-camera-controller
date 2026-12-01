@@ -140,6 +140,8 @@ int main(void)
 
     /* chưa đặt gốc thì không đi tới vị trí tuyệt đối */
     fresh();
+    rail_motion_tick(0.005f);
+    assert(!hw.enabled);
     same(rail_motion_move("a", 10, 10, 0, 0, 0), "no_origin");
     same(rail_motion_home("a", 0), "no_origin");
 
@@ -157,7 +159,7 @@ int main(void)
     same(s.result, "done");
     same(s.last_id, "m1");
     assert(fabsf(s.x - 120.5f) < 0.001f && fabsf(s.z - 40) < 0.001f);
-    assert(hw.pulses[0] == 4820 && hw.pulses[1] == 8000 && hw.pulses[2] == 8000);
+    assert(hw.pulses[0] == 9640 && hw.pulses[1] == 16000 && hw.pulses[2] == 16000);
     assert(hw.peak <= 50 * 200);
     assert(took > 2.4 && took < 8);
     assert(hw.enabled);                          /* giữ lực khi đã đặt gốc */
@@ -171,7 +173,7 @@ int main(void)
     same(rail_motion_move("l2", -1, 0, 0, 800, 600), "limit");
     same(rail_motion_move("l3", 0, 601, 0, 800, 600), "limit");
     same(rail_motion_move("l4", NAN, 0, 0, 0, 0), "bad_request");
-    same(rail_motion_jog("j0", RAIL_X, -130, 0, 800, 600), "limit");
+    same(rail_motion_jog("j0", RAIL_X, -1001, 0, 800, 600), "limit");
     assert(!status().moving);
 
     /* tại chỗ thì xong ngay */
@@ -213,8 +215,19 @@ int main(void)
 
     /* chưa đặt gốc chỉ được đi từng đoạn ngắn; xong vẫn giữ lực */
     fresh();
-    same(rail_motion_jog("j1", RAIL_X, 101, 0, 0, 0), "limit");
+    same(rail_motion_jog("j1", RAIL_X, 1001, 0, 0, 0), "limit");
     same(rail_motion_jog("j2", 2, 5, 0, 0, 0), "bad_request");
+    /* NVS jog_max cũ 100 mm không được kẹp lệnh 255 mm. */
+    {
+        rail_config_t nvs;
+        rail_motion_get_config(&nvs);
+        nvs.jog_max = 100;
+        same(rail_motion_set_config(&nvs), NULL);
+    }
+    same(rail_motion_jog("j255", RAIL_X, 255, 0, 800, 600), NULL);
+    run(30);
+    rail_motion_stop(NULL);
+    run(10);
     same(rail_motion_jog("j3", RAIL_X, -20, 0, 0, 0), NULL);
     assert(hw.level[0] == 1);
     run(30);
@@ -265,7 +278,7 @@ int main(void)
     c.hold = false;
     same(rail_motion_set_config(&c), NULL);
     rail_motion_get_config(&c);
-    assert(c.spm[RAIL_X] == 40);
+    assert(c.spm[RAIL_X] == 80);
     rail_motion_set_zero();
     same(rail_motion_move("m7", 10, 0, 0, 0, 0), NULL);
     assert(hw.level[0] == 1);
@@ -312,8 +325,9 @@ int main(void)
     rail_motion_set_zero();
     same(rail_motion_move("z1", 301, 0, 0, 800, 600), "limit");
     same(rail_motion_move("z2", 0, 201, 0, 800, 600), "limit");
-    same(rail_motion_jog("z3", RAIL_X, 301, 0, 800, 600), "limit");
-    same(rail_motion_jog("z4", RAIL_X, -1, 0, 800, 600), "limit");
+    same(rail_motion_jog("z3", RAIL_X, 801, 0, 800, 600), "limit");
+    same(rail_motion_jog("z4", RAIL_X, -1, 0, 800, 600), NULL);
+    run(30);
     same(rail_motion_move("z5", 300, 200, 100, 800, 600), NULL);
     run(60);
     assert(fabsf(status().x - 300) < 0.001f && fabsf(status().z - 200) < 0.001f);
@@ -329,9 +343,9 @@ int main(void)
     same(rail_motion_move("z7", 700, 0, 0, 800, 600), NULL);
     run(60);
 
-    /* 2026-11-30 22:45 (+07): giữ lực ngay khi khởi động; chỉnh tay thì nhả, mất gốc, không nhận lệnh chạy */
+    /* Boot không bật EN. Chỉnh tay thì nhả, mất gốc, không nhận lệnh chạy. */
     fresh();
-    assert(hw.enabled && !status().manual);
+    assert(!hw.enabled && !status().manual);
     rail_motion_set_zero();
     same(rail_motion_manual(true), NULL);
     assert(!hw.enabled && status().manual && !status().homed);
@@ -436,7 +450,7 @@ int main(void)
                 assert(!s.moving && strcmp(s.result, "done") == 0);
                 assert(fabsf(s.x - x) < 0.03f && fabsf(s.z - z) < 0.01f);
                 assert(path.worst < 0.05f);       /* không quá một bước */
-                assert(hw.pulses[0] == lroundf(x * 40) && hw.pulses[1] == lroundf(z * 200));
+                assert(hw.pulses[0] == lroundf(x * 80) && hw.pulses[1] == lroundf(z * 400));
                 assert(hw.pulses[1] == hw.pulses[2]);
                 assert(hw.peak <= RAIL_MAX_HZ);
             }

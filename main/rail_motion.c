@@ -48,6 +48,7 @@ static axis_t axes[RAIL_AXES];
 static float raw_hz[RAIL_MOTORS];
 static bool homed;
 static bool manual;
+static bool hold_ok;             /* chỉ giữ lực sau đặt gốc, lệnh đi, hoặc Hold */
 static bool stall_on;
 static float stall_min_hz;
 static bool enabled;
@@ -100,12 +101,12 @@ static void set_enabled(bool on)
 void rail_motion_defaults(rail_config_t *config)
 {
     memset(config, 0, sizeof(*config));
-    config->spm[RAIL_X] = 40.0f;    /* GT2, puli 20 răng, 8 vi bước */
-    config->spm[RAIL_Z] = 200.0f;   /* vít T8 bước 8 mm, 8 vi bước */
+    config->spm[RAIL_X] = 80.0f;    /* GT2 puli 20 răng, 16 vi bước (đo 15 mm → 7.5 mm với 40) */
+    config->spm[RAIL_Z] = 400.0f;   /* vít bước 8 mm, 16 vi bước */
     config->accel = 100.0f;
     config->max_mm[RAIL_X] = 500.0f;
     config->max_mm[RAIL_Z] = 500.0f;
-    config->jog_max = 100.0f;
+    config->jog_max = 1000.0f;
     config->speed = 30.0f;
     config->hold = true;
 }
@@ -147,6 +148,7 @@ void rail_motion_init(const rail_config_t *config)
     }
     homed = false;
     manual = false;
+    hold_ok = false;
     stall_on = false;
     stall_min_hz = 0;
     stopping = false;
@@ -154,8 +156,8 @@ void rail_motion_init(const rail_config_t *config)
     last_id[0] = 0;
     result[0] = 0;
     error[0] = 0;
-    // 2026-11-30 22:42 (+07): giữ lực ngay từ lúc khởi động, để không đẩy được bằng tay khi chưa vào chế độ chỉnh tay.
-    set_enabled(cfg.hold);
+    /* Boot không bật EN. Giữ lực sau đặt gốc, lần đi đầu, hoặc lệnh Hold. */
+    set_enabled(false);
 }
 
 void rail_motion_get_config(rail_config_t *config)
@@ -296,6 +298,7 @@ static const char *go_to(const char *id, const int32_t target[RAIL_AXES], float 
         copy(result, sizeof(result), "done");
         return NULL;
     }
+    hold_ok = true;
     set_enabled(true);
     rail_hal_stalls();      /* bỏ tín hiệu cũ */
     line.on = false;
@@ -402,9 +405,11 @@ const char *rail_motion_jog(const char *id, int axis, float distance, float spee
     } else if ((axis != RAIL_X && axis != RAIL_Z) || !isfinite(distance) || distance == 0) {
         answer = "bad_request";
     } else {
-        note_limits(max_x, max_z);
         float now = axes[axis].position / cfg.spm[axis];
-        if (homed ? !inside(axis, now + distance) : fabsf(distance) > cfg.jog_max) {
+        float cap = axis == RAIL_X ? max_x : max_z;
+        /* Không lấy jog_max trong NVS (bản cũ hay để 100 mm nên 4 hướng 255 mm đều limit).
+         * Một lệnh tối đa 1 m. Đã gốc mà đích vượt khổ lệnh gửi thì từ chối. */
+        if (fabsf(distance) > 1000.01f || (homed && cap > 0 && now + distance > cap + 0.01f)) {
             answer = "limit";
         } else {
             int32_t target[RAIL_AXES] = { axes[RAIL_X].position, axes[RAIL_Z].position };
@@ -427,6 +432,7 @@ const char *rail_motion_set_zero(void)
         axes[RAIL_Z].position = 0;
         homed = true;
         manual = false;
+        hold_ok = true;
         begin("setzero");
         set_enabled(cfg.hold);
     }
@@ -445,6 +451,9 @@ const char *rail_motion_manual(bool on)
         manual = on;
         if (on) {
             homed = false;
+            hold_ok = false;
+        } else {
+            hold_ok = true;
         }
         set_enabled(!manual && cfg.hold);
     }
@@ -554,6 +563,7 @@ const char *rail_motion_motor(int motor, int direction)
         answer = "driver";
     } else {
         homed = false;
+        hold_ok = true;
         begin("manual");
         set_enabled(true);
         rail_hal_stalls();
@@ -744,8 +754,7 @@ void rail_motion_tick(float seconds)
         /* để việc phát hiện kẹt biết trục theo đang chạy nhanh cỡ nào */
         axes[1 - line.leader].hz = axes[line.leader].hz * (float)line.part / (float)line.whole;
     }
-    // 2026-11-30 22:42 (+07): ngoài chế độ chỉnh tay thì luôn giữ lực, kể cả khi chưa đặt gốc (hold 0 để tắt).
-    bool want = any_running() || (cfg.hold && !manual);
+    bool want = any_running() || (cfg.hold && !manual && hold_ok);
     if (want != enabled) {
         set_enabled(want);
     }

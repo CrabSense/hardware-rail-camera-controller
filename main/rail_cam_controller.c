@@ -34,7 +34,7 @@ static const char *HELP =
     "speed N | accel N          toc do mm/s, tang toc mm/s2\n"
     "max X Z                    hanh trinh toi da (mm)\n"
     "zone X Z | zone off        khoa vung an toan: tu goc den X, Z; lenh qua mang khong noi duoc\n"
-    "jogmax N                   quang duong toi da khi chua dat goc (mm)\n"
+    "jogmax N                   quang duong toi da moi lan jog (mm), mac dinh 1000\n"
     "hold 0|1                   giu luc dong co khi dung yen\n"
     "manual on|off              chinh tay: nha luc de day bang tay (mat goc)\n"
     "stallpins TX RX D1 D2 D3   chan UART va DIAG noi toi 3 TMC2209\n"

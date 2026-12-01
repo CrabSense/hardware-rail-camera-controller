@@ -155,6 +155,13 @@ static void load_config(rail_config_t *config, int *lamp)
     if (nvs_get_blob(handle, "motion", &saved, &size) == ESP_OK
             && (size == sizeof(saved) || size == offsetof(rail_config_t, safe_mm))) {
         *config = saved;
+        /* 40/200 = 8 vi bước (đi nửa quãng). 320 = lần nhầm vít 5 mm. */
+        if (config->spm[RAIL_X] == 40.0f || config->spm[RAIL_X] == 320.0f) {
+            config->spm[RAIL_X] = 80.0f;
+        }
+        if (config->spm[RAIL_Z] == 200.0f) {
+            config->spm[RAIL_Z] = 400.0f;
+        }
     }
     if (nvs_get_i32(handle, "lamp", &pin) == ESP_OK) {
         *lamp = (int)pin;

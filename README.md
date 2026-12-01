@@ -68,7 +68,7 @@ Cấu hình được lưu trên mạch. Gốc không được lưu.
 1. Để cụm camera giữa hành trình. `jog x 10`: cụm phải đi ra xa góc gốc. Ngược chiều thì `dir 1 1`.
 2. `1 hz 400`, `2 fwd` rồi `2 stop`, làm tương tự với `3`: hai bên đứng phải cùng đi ra xa góc gốc.
    Bên nào ngược thì `dir 2 1` hoặc `dir 3 1`.
-3. Giá trị ban đầu: X 40 xung/mm (dây đai GT2, puli 20 răng), Z 200 xung/mm (vít T8 bước 8 mm).
+3. Giá trị ban đầu: X 80 xung/mm (dây đai GT2, puli 20 răng, 16 vi bước), Z 400 xung/mm (vít T8 bước 8 mm).
    Lệnh `jog x 100`, đo bằng thước, rồi `cal x 100 <số đo được>`. Làm tương tự với `z`.
 4. Đo hành trình thật rồi `max X Z`.
 
