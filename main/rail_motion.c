@@ -23,7 +23,19 @@ typedef struct {
     bool raw;                    /* chạy thử từng động cơ, không có đích */
     float hz;                    /* tốc độ hiện tại */
     float top_hz;                /* tốc độ muốn đạt */
+    float accel;                 /* bước/s2 của lượt đang chạy */
 } axis_t;
+
+/* 2026-12-01 10:29 (+07): chạy chéo theo đường thẳng. Chỉ bộ định thời của trục nhiều bước hơn (trục dẫn)
+ * chạy; trục kia nhận xung xen vào theo đúng tỉ lệ (Bresenham), nên hai trục cùng xuất phát,
+ * cùng tới đích, kể cả khi đang tăng giảm tốc hoặc phanh. */
+static struct {
+    volatile bool on;
+    volatile int leader;
+    volatile int32_t whole;      /* số bước của trục dẫn */
+    volatile int32_t part;       /* số bước của trục theo */
+    volatile int32_t error;
+} line;
 
 static rail_config_t cfg;
 static axis_t axes[RAIL_AXES];
@@ -52,6 +64,11 @@ static unsigned motors_of(int axis)
 static bool any_running(void)
 {
     return axes[RAIL_X].running || axes[RAIL_Z].running;
+}
+
+static bool follower(int axis)
+{
+    return line.on && axis != line.leader;
 }
 
 static float clamp(float value, float low, float high)
@@ -115,6 +132,7 @@ void rail_motion_init(const rail_config_t *config)
     cfg = *config;
     sanitize(&cfg);
     memset(axes, 0, sizeof(axes));
+    line.on = false;
     for (int i = 0; i < RAIL_MOTORS; i++) {
         raw_hz[i] = 1600.0f;
     }
@@ -156,12 +174,22 @@ const char *rail_motion_set_config(const rail_config_t *config)
     return answer;
 }
 
-/* Phải đang giữ khóa và trục đang đứng. */
-static void start_axis(int axis, int32_t steps, int sign, unsigned mask, float top_hz)
+// 2026-11-30 22:42 (+07): tốc độ xung muốn đạt của một trục, từ mm/s hoặc phần trăm (số âm, xem RAIL_PERCENT).
+static float top_hz_for(int axis, float speed)
+{
+    if (speed < 0) {
+        return RAIL_MAX_HZ * clamp(-speed, 1, 100) / 100.0f;
+    }
+    return (speed > 0 ? speed : cfg.speed) * cfg.spm[axis];
+}
+
+/* Phải đang giữ khóa và trục đang đứng. Đặt chiều và đích, chưa phát xung. */
+static void prepare_axis(int axis, int32_t steps, int sign, unsigned mask, float top_hz)
 {
     axis_t *a = &axes[axis];
     a->top_hz = clamp(top_hz, RAIL_MIN_HZ, RAIL_MAX_HZ);
     a->hz = a->top_hz < RAIL_START_HZ ? a->top_hz : RAIL_START_HZ;
+    a->accel = cfg.accel * cfg.spm[axis];
     a->done = 0;
     a->target = steps;
     a->sign = sign;
@@ -172,8 +200,45 @@ static void start_axis(int axis, int32_t steps, int sign, unsigned mask, float t
             rail_hal_direction(i, (sign > 0) != cfg.invert[i] ? 0 : 1);
         }
     }
-    a->running = true;
-    rail_hal_start(axis, (uint32_t)a->hz);
+}
+
+static void start_timer(int axis)
+{
+    axes[axis].running = true;
+    rail_hal_start(axis, (uint32_t)axes[axis].hz);
+}
+
+/* Phải đang giữ khóa và trục đang đứng. */
+static void start_axis(int axis, int32_t steps, int sign, unsigned mask, float top_hz)
+{
+    prepare_axis(axis, steps, sign, mask, top_hz);
+    start_timer(axis);
+}
+
+// 2026-12-01 10:29 (+07): chạy cả hai trục theo đường thẳng. Tốc độ và gia tốc của trục dẫn được hạ
+// vừa đủ để trục theo không vượt tốc độ, gia tốc của chính nó.
+static void start_line(const int32_t delta[RAIL_AXES], float speed)
+{
+    int32_t steps[RAIL_AXES] = { delta[RAIL_X] > 0 ? delta[RAIL_X] : -delta[RAIL_X],
+                                 delta[RAIL_Z] > 0 ? delta[RAIL_Z] : -delta[RAIL_Z] };
+    int lead = steps[RAIL_Z] > steps[RAIL_X] ? RAIL_Z : RAIL_X;
+    int other = 1 - lead;
+    float ratio = (float)steps[lead] / (float)steps[other];
+    float top = fminf(clamp(top_hz_for(lead, speed), RAIL_MIN_HZ, RAIL_MAX_HZ),
+                      clamp(top_hz_for(other, speed), RAIL_MIN_HZ, RAIL_MAX_HZ) * ratio);
+    float accel = fminf(cfg.accel * cfg.spm[lead], cfg.accel * cfg.spm[other] * ratio);
+
+    prepare_axis(lead, steps[lead], delta[lead] > 0 ? 1 : -1, motors_of(lead), top);
+    prepare_axis(other, steps[other], delta[other] > 0 ? 1 : -1, motors_of(other), top / ratio);
+    axes[lead].accel = accel;
+    axes[other].hz = axes[lead].hz / ratio;
+    line.leader = lead;
+    line.whole = steps[lead];
+    line.part = steps[other];
+    line.error = steps[lead] / 2;
+    line.on = true;
+    axes[other].running = true;
+    start_timer(lead);
 }
 
 static void begin(const char *id)
@@ -188,15 +253,6 @@ static void begin(const char *id)
 static bool repeated(const char *id)
 {
     return id != NULL && id[0] != 0 && strncmp(id, last_id, sizeof(last_id) - 1) == 0;
-}
-
-// 2026-11-30 22:42 (+07): tốc độ xung muốn đạt của một trục, từ mm/s hoặc phần trăm (số âm, xem RAIL_PERCENT).
-static float top_hz_for(int axis, float speed)
-{
-    if (speed < 0) {
-        return RAIL_MAX_HZ * clamp(-speed, 1, 100) / 100.0f;
-    }
-    return (speed > 0 ? speed : cfg.speed) * cfg.spm[axis];
 }
 
 /* Đi tới vị trí tuyệt đối tính bằng bước. Phải đang giữ khóa. */
@@ -218,6 +274,11 @@ static const char *go_to(const char *id, const int32_t target[RAIL_AXES], float 
     }
     set_enabled(true);
     rail_hal_stalls();      /* bỏ tín hiệu cũ */
+    line.on = false;
+    if (delta[RAIL_X] != 0 && delta[RAIL_Z] != 0) {
+        start_line(delta, speed);
+        return NULL;
+    }
     for (int axis = 0; axis < RAIL_AXES; axis++) {
         if (delta[axis] != 0) {
             start_axis(axis, delta[axis] > 0 ? delta[axis] : -delta[axis], delta[axis] > 0 ? 1 : -1,
@@ -379,7 +440,10 @@ void rail_motion_set_stall(bool on, int min_hz)
 static void brake(int axis)
 {
     axis_t *a = &axes[axis];
-    float accel = cfg.accel * cfg.spm[axis];
+    if (follower(axis)) {
+        return;             /* trục theo dừng cùng trục dẫn */
+    }
+    float accel = a->accel;
     int32_t distance = (int32_t)(a->hz * a->hz / (2.0f * accel)) + 1;
     int32_t target = a->done + distance;
     if (target < a->target) {
@@ -544,10 +608,10 @@ void rail_motion_tick(float seconds)
     check_stall();
     for (int axis = 0; axis < RAIL_AXES; axis++) {
         axis_t *a = &axes[axis];
-        if (!a->running) {
+        if (!a->running || follower(axis)) {
             continue;
         }
-        float accel = cfg.accel * cfg.spm[axis];
+        float accel = a->accel;
         float left = (float)(a->target - a->done);
         float hz = a->hz + accel * seconds;
         float braking = sqrtf(2.0f * accel * (left > 0 ? left : 0));
@@ -564,6 +628,10 @@ void rail_motion_tick(float seconds)
         a->hz = hz;
         rail_hal_speed(axis, (uint32_t)hz);
     }
+    if (line.on && axes[line.leader].running) {
+        /* để việc phát hiện kẹt biết trục theo đang chạy nhanh cỡ nào */
+        axes[1 - line.leader].hz = axes[line.leader].hz * (float)line.part / (float)line.whole;
+    }
     // 2026-11-30 22:42 (+07): ngoài chế độ chỉnh tay thì luôn giữ lực, kể cả khi chưa đặt gốc (hold 0 để tắt).
     bool want = any_running() || (cfg.hold && !manual);
     if (want != enabled) {
@@ -574,7 +642,11 @@ void rail_motion_tick(float seconds)
 
 unsigned RAIL_ISR rail_motion_mask(int axis)
 {
-    return axes[axis].mask;
+    unsigned mask = axes[axis].mask;
+    if (line.on && axis == line.leader && line.error + line.part >= line.whole) {
+        mask |= axes[1 - axis].mask;
+    }
+    return mask;
 }
 
 bool RAIL_ISR rail_motion_step(int axis)
@@ -584,6 +656,15 @@ bool RAIL_ISR rail_motion_step(int axis)
     if (a->done < ENDLESS - 1) {
         a->done++;
     }
+    if (line.on && axis == line.leader) {
+        line.error += line.part;
+        if (line.error >= line.whole) {
+            axis_t *other = &axes[1 - axis];
+            line.error -= line.whole;
+            other->position += other->sign;
+            other->done++;
+        }
+    }
     return a->done < a->target;
 }
 
@@ -591,6 +672,11 @@ void RAIL_ISR rail_motion_finished(int axis)
 {
     axes[axis].running = false;
     axes[axis].mask = 0;
+    if (line.on && axis == line.leader) {
+        line.on = false;
+        axes[1 - axis].running = false;
+        axes[1 - axis].mask = 0;
+    }
     if (axes[1 - axis].running) {
         return;
     }

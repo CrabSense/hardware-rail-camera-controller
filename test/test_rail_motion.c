@@ -49,6 +49,31 @@ unsigned rail_hal_stalls(void) { unsigned hit = stalls; stalls = 0; return hit; 
 bool rail_hal_drivers_ready(void) { return drivers_ok; }
 
 /* Chạy mô phỏng tối đa seconds giây, dừng sớm khi mọi trục đã đứng. */
+/* 2026-12-01 10:29 (+07): độ lệch khỏi đường thẳng lớn nhất (tính bằng bước) đo sau mỗi nhịp. */
+static struct {
+    int on;
+    float start[RAIL_AXES], span[RAIL_AXES];   /* mm */
+    float worst;                               /* mm */
+} path;
+
+static void watch_path(void)
+{
+    rail_status_t s;
+    float x, z, along, off;
+    if (!path.on) {
+        return;
+    }
+    rail_motion_status(&s);
+    x = s.x - path.start[RAIL_X];
+    z = s.z - path.start[RAIL_Z];
+    along = (x * path.span[RAIL_X] + z * path.span[RAIL_Z])
+            / (path.span[RAIL_X] * path.span[RAIL_X] + path.span[RAIL_Z] * path.span[RAIL_Z]);
+    off = hypotf(x - along * path.span[RAIL_X], z - along * path.span[RAIL_Z]);
+    if (off > path.worst) {
+        path.worst = off;
+    }
+}
+
 static double run(double seconds)
 {
     double t = 0;
@@ -73,6 +98,7 @@ static double run(double seconds)
             }
         }
         rail_motion_tick(0.005f);
+        watch_path();
         t += 0.005;
         if (!axis_running[0] && !axis_running[1]) {
             break;
@@ -384,6 +410,68 @@ int main(void)
     drivers_ok = true;
     same(rail_motion_jog("d1", RAIL_X, 5, 0, 800, 600), NULL);
     run(60);
+
+    /* 2026-12-01 10:29 (+07): đổi cả X và Z thì chạy một đường thẳng, hai trục cùng tới đích. */
+    {
+        const float goals[][2] = { {100, 50}, {200, 3}, {3, 150}, {80, 80}, {0.5f, 120}, {300, 0.1f} };
+        for (unsigned n = 0; n < sizeof(goals) / sizeof(goals[0]); n++) {
+            float x = goals[n][0], z = goals[n][1];
+            float speeds[] = { RAIL_PERCENT(100), RAIL_PERCENT(10), 0 };
+            for (unsigned k = 0; k < 3; k++) {
+                fresh();
+                same(rail_motion_set_zero(), NULL);
+                same(rail_motion_move("line", x, z, speeds[k], 500, 500), NULL);
+                /* chỉ một bộ định thời chạy: trục nhiều bước hơn dẫn */
+                assert(axis_running[RAIL_X] + axis_running[RAIL_Z] == 1);
+                memset(&path, 0, sizeof(path));
+                path.on = 1;
+                path.span[RAIL_X] = x;
+                path.span[RAIL_Z] = z;
+                run(200);
+                path.on = 0;
+                s = status();
+                assert(!s.moving && strcmp(s.result, "done") == 0);
+                assert(fabsf(s.x - x) < 0.03f && fabsf(s.z - z) < 0.01f);
+                assert(path.worst < 0.05f);       /* không quá một bước */
+                assert(hw.pulses[0] == lroundf(x * 40) && hw.pulses[1] == lroundf(z * 200));
+                assert(hw.pulses[1] == hw.pulses[2]);
+                assert(hw.peak <= RAIL_MAX_HZ);
+            }
+        }
+
+        /* đi chéo ngược về gốc vẫn thẳng, dừng giữa đường thì cả hai dừng trên đường đó */
+        fresh();
+        same(rail_motion_set_zero(), NULL);
+        same(rail_motion_move("go", 200, 100, RAIL_PERCENT(50), 500, 500), NULL);
+        run(200);
+        same(rail_motion_home("back", RAIL_PERCENT(50)), NULL);
+        memset(&path, 0, sizeof(path));
+        path.on = 1;
+        path.start[RAIL_X] = 200;
+        path.start[RAIL_Z] = 100;
+        path.span[RAIL_X] = -200;
+        path.span[RAIL_Z] = -100;
+        run(1.0);
+        rail_motion_stop(NULL);
+        run(200);
+        path.on = 0;
+        s = status();
+        assert(!s.moving && s.homed && strcmp(s.result, "stopped") == 0);
+        assert(s.x > 1 && s.x < 199 && path.worst < 0.05f);
+        assert(fabsf(s.x - 2 * s.z) < 0.05f);
+
+        /* kẹt ở động cơ của trục theo cũng dừng cả hai */
+        fresh();
+        rail_motion_set_stall(true, 100);
+        same(rail_motion_set_zero(), NULL);
+        same(rail_motion_move("jam", 400, 100, RAIL_PERCENT(50), 500, 500), NULL);  /* Z dẫn */
+        run(1.0);
+        stalls = 1;                                   /* động cơ ngang, trục theo */
+        run(5);
+        s = status();
+        assert(!s.moving && !s.homed && strcmp(s.error, "stall") == 0);
+        assert(s.x < 399);
+    }
 
     puts("rail motion OK");
     return 0;

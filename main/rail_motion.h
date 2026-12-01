@@ -3,6 +3,7 @@
 /*
  * 2026-11-29 20:50 (+07): di chuyển theo mm cho khung ray: gốc đặt bằng lệnh (chưa có công tắc
  * hành trình), giới hạn mềm, tăng giảm tốc, hai động cơ đứng chạy cùng một nhịp.
+ * 2026-12-01 10:29 (+07): đổi cả X và Z thì hai trục chạy cùng lúc theo đường thẳng tới đích.
  * Tệp này không phụ thuộc ESP-IDF để thử được trên máy tính.
  */
 
