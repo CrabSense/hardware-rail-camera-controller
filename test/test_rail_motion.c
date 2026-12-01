@@ -488,6 +488,7 @@ int main(void)
     same(s.result, "error");
     same(s.error, "pulse");
 
+#if RAIL_NOLOAD_CHECK
     /* TMC báo không tải khi SG gần max liên tục */
     fake_load = 1000;
     rail_motion_set_zero();
@@ -498,6 +499,42 @@ int main(void)
     same(s.result, "error");
     same(s.error, "noload");
     fake_load = -1;
+#endif
+
+    /* 2026-12-01 11:05 (+07): đi chéo mà một trục chỉ nhích rất ít: trục theo lâu mới có một bước, không phải hết xung. */
+    fresh();
+    rail_motion_set_zero();
+    same(rail_motion_move("f1", 300, 0.1f, 10, 800, 600), NULL);
+    run(60);
+    s = status();
+    assert(!s.moving && s.homed);
+    same(s.result, "done");
+    same(rail_motion_move("f2", 299.9f, 300, 5, 800, 600), NULL);
+    run(120);
+    s = status();
+    assert(!s.moving && s.homed);
+    same(s.result, "done");
+    /* hết xung giữa lượt chạy chéo: lượt sau không còn kéo theo trục kia */
+    same(rail_motion_move("f3", 100, 100, 10, 800, 600), NULL);
+    for (int i = 0; i < 40; i++) {
+        rail_motion_tick(0.005f);
+    }
+    same(status().error, "pulse");
+    {
+        float x = status().x, z = status().z;
+        same(rail_motion_motor(2, 1), NULL);
+        for (int i = 0; i < 200; i++) {
+            if (axis_running[RAIL_Z]) {
+                rail_motion_step(RAIL_Z);
+            }
+            if (axis_running[RAIL_X]) {
+                rail_motion_step(RAIL_X);
+            }
+        }
+        assert(status().x == x && status().z != z);
+        rail_motion_stop(NULL);
+        run(10);
+    }
 
     puts("rail motion OK");
     return 0;

@@ -631,6 +631,7 @@ static void settle_stopped(const char *why)
         axes[axis].running = false;
         axes[axis].mask = 0;
     }
+    line.on = false;    /* 2026-12-01 11:05 (+07): kẻo lượt chỉnh tay sau còn kéo theo trục kia */
     copy(result, sizeof(result), "error");
     copy(error, sizeof(error), why);
 }
@@ -640,7 +641,9 @@ static void check_pulse(float seconds)
 {
     for (int axis = 0; axis < RAIL_AXES; axis++) {
         axis_t *a = &axes[axis];
-        if (!a->running) {
+        /* 2026-12-01 11:05 (+07): trục theo không có bộ định thời riêng, bước của nó có thể cách nhau rất lâu:
+         * chỉ xét trục dẫn, nếu không đi chéo sẽ báo hết xung nhầm. */
+        if (!a->running || follower(axis)) {
             pulse_quiet[axis] = 0;
             continue;
         }
@@ -658,6 +661,7 @@ static void check_pulse(float seconds)
     }
 }
 
+#if RAIL_NOLOAD_CHECK
 /* Có UART TMC: đang bước mà SG gần max liên tục → gần như không có tải / STEP không tới driver. */
 static void check_noload(float seconds)
 {
@@ -700,6 +704,7 @@ static void check_noload(float seconds)
         noload_quiet = 0;
     }
 }
+#endif
 
 void rail_motion_tick(float seconds)
 {
@@ -708,9 +713,11 @@ void rail_motion_tick(float seconds)
     if (!stopping) {
         check_pulse(seconds);
     }
+#if RAIL_NOLOAD_CHECK
     if (!stopping) {
         check_noload(seconds);
     }
+#endif
     for (int axis = 0; axis < RAIL_AXES; axis++) {
         axis_t *a = &axes[axis];
         if (!a->running || follower(axis)) {

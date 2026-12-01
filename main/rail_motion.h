@@ -24,6 +24,12 @@
 #define RAIL_PERCENT(p)  (-(float)(p))
 /* 2026-11-30 22:42 (+07): bỏ qua tín hiệu kẹt trong số bước đầu tiên của mỗi lượt (đang lấy đà). */
 #define RAIL_STALL_SKIP  320
+/* 2026-12-01 11:05 (+07): tắt phát hiện "không tải". SG_RESULT của TMC2209 tối đa 510 nên ngưỡng đang đặt (900)
+ * không bao giờ tới, mà việc đọc UART cả ba driver ở mỗi nhịp 5 ms lại làm trễ nhịp tính tốc độ.
+ * Chỉ bật lại sau khi đo được ngưỡng trên khung thật. */
+#ifndef RAIL_NOLOAD_CHECK
+#define RAIL_NOLOAD_CHECK 0
+#endif
 
 typedef struct {
     float spm[RAIL_AXES];        /* số bước trên một mm */
