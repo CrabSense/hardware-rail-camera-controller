@@ -59,6 +59,7 @@ const char *rail_motion_set_config(const rail_config_t *config);
 /*
  * Các lệnh trả NULL khi nhận, ngược lại trả mã lỗi:
  * "busy", "no_origin", "limit", "bad_request", "manual" (đang chỉnh tay), "driver" (TMC2209 không trả lời).
+ * Trong lúc chạy mạch có thể dừng với error: "stall", "pulse" (hết xung timer), "noload" (TMC không thấy tải).
  * speed = 0 và max_x, max_z <= 0 thì dùng giá trị trong cấu hình.
  * Lệnh trùng mã với lệnh vừa nhận không làm khung chạy thêm.
  */
@@ -99,8 +100,12 @@ void rail_hal_unlock(void);
 void rail_hal_direction(int motor_index, int level);
 void rail_hal_start(int axis, uint32_t hz);
 void rail_hal_speed(int axis, uint32_t hz);
+/* Dừng bộ định thời của trục (khi ISR không còn chạy được). */
+void rail_hal_abort(int axis);
 void rail_hal_enable(bool on);
 /* 2026-11-30 22:42 (+07): các động cơ vừa báo kẹt kể từ lần hỏi trước (bit 0 = động cơ 1). */
 unsigned rail_hal_stalls(void);
-/* false khi đang bật phát hiện kẹt mà driver chưa cấu hình được: không cho chạy. */
+/* false khi đã khai chân UART mà driver chưa cấu hình được: không cho chạy. */
 bool rail_hal_drivers_ready(void);
+/* SG_RESULT 0..1023 (càng thấp càng nặng), -1 khi chưa khai UART hoặc không đọc được. */
+int rail_hal_load(int motor_index);

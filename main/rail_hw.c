@@ -119,6 +119,14 @@ void rail_hal_speed(int axis, uint32_t hz)
     pulses[axis].half_us = half_period(hz);
 }
 
+void rail_hal_abort(int axis)
+{
+    if (axis < 0 || axis >= RAIL_AXES || pulses[axis].timer == NULL) {
+        return;
+    }
+    gptimer_stop(pulses[axis].timer);
+}
+
 void rail_hal_enable(bool on)
 {
     gpio_set_level(MOTOR_EN_GPIO, on ? 0 : 1);

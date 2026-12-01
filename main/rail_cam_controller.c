@@ -113,6 +113,10 @@ static void answer(const char *error)
         printf("loi: TMC2209 khong tra loi (kiem tra nguon dong co, day UART; go stall check)\n");
     } else if (strcmp(error, "busy") == 0) {
         printf("loi: dang chay, go stop truoc\n");
+    } else if (strcmp(error, "pulse") == 0) {
+        printf("loi: khong phat duoc xung STEP (timer/chan xung)\n");
+    } else if (strcmp(error, "noload") == 0) {
+        printf("loi: TMC khong thay tai (kiem tra day STEP/dong co)\n");
     } else {
         printf("loi: %s\n", error);
     }

@@ -12,6 +12,12 @@
 #endif
 
 #define ENDLESS INT32_MAX
+/* 2026-12-01 10:35 (+07): hết xung timer nếu done đứng quá lâu (kể cả tốc độ RAIL_MIN_HZ). */
+#define RAIL_PULSE_DEAD_S 0.15f
+/* StallGuard cao = gần như không tải; cần UART TMC. */
+#define RAIL_NOLOAD_SG    900
+#define RAIL_NOLOAD_S     0.35f
+#define RAIL_NOLOAD_SKIP  200
 
 typedef struct {
     volatile bool running;
@@ -50,6 +56,9 @@ static char result[8];
 static char error[16];
 static const char *volatile stop_reason;
 static volatile bool stopping;
+static int32_t pulse_done[RAIL_AXES];
+static float pulse_quiet[RAIL_AXES];
+static float noload_quiet;
 
 static int axis_of(int motor_index)
 {
@@ -195,6 +204,9 @@ static void prepare_axis(int axis, int32_t steps, int sign, unsigned mask, float
     a->sign = sign;
     a->mask = mask;
     a->raw = steps == ENDLESS;
+    pulse_done[axis] = 0;
+    pulse_quiet[axis] = 0;
+    noload_quiet = 0;
     for (int i = 0; i < RAIL_MOTORS; i++) {
         if (mask & (1u << i)) {
             rail_hal_direction(i, (sign > 0) != cfg.invert[i] ? 0 : 1);
@@ -239,6 +251,18 @@ static void start_line(const int32_t delta[RAIL_AXES], float speed)
     line.on = true;
     axes[other].running = true;
     start_timer(lead);
+}
+
+static void request_stop(const char *why)
+{
+    homed = false;
+    stopping = true;
+    stop_reason = why;
+    for (int axis = 0; axis < RAIL_AXES; axis++) {
+        if (axes[axis].running && axes[axis].done + 1 < axes[axis].target) {
+            axes[axis].target = axes[axis].done + 1;
+        }
+    }
 }
 
 static void begin(const char *id)
@@ -589,16 +613,91 @@ static void check_stall(void)
             stalled = true;
         }
     }
-    if (!stalled) {
+    if (stalled) {
+        request_stop("stall");
+    }
+}
+
+static void settle_stopped(const char *why)
+{
+    stopping = true;
+    stop_reason = why;
+    homed = false;
+    for (int axis = 0; axis < RAIL_AXES; axis++) {
+        if (!axes[axis].running) {
+            continue;
+        }
+        rail_hal_abort(axis);
+        axes[axis].running = false;
+        axes[axis].mask = 0;
+    }
+    copy(result, sizeof(result), "error");
+    copy(error, sizeof(error), why);
+}
+
+/* Ngắt timer không tăng done: timer/chân xung hỏng — ISR không còn chạy nên phải kết thúc tại đây. */
+static void check_pulse(float seconds)
+{
+    for (int axis = 0; axis < RAIL_AXES; axis++) {
+        axis_t *a = &axes[axis];
+        if (!a->running) {
+            pulse_quiet[axis] = 0;
+            continue;
+        }
+        int32_t done = a->done;
+        if (done != pulse_done[axis]) {
+            pulse_done[axis] = done;
+            pulse_quiet[axis] = 0;
+            continue;
+        }
+        pulse_quiet[axis] += seconds;
+        if (pulse_quiet[axis] >= RAIL_PULSE_DEAD_S) {
+            settle_stopped("pulse");
+            return;
+        }
+    }
+}
+
+/* Có UART TMC: đang bước mà SG gần max liên tục → gần như không có tải / STEP không tới driver. */
+static void check_noload(float seconds)
+{
+    bool measuring = false;
+    bool free = true;
+    bool warmed = false;
+
+    for (int axis = 0; axis < RAIL_AXES; axis++) {
+        const axis_t *a = &axes[axis];
+        if (!a->running) {
+            continue;
+        }
+        if (a->done >= RAIL_NOLOAD_SKIP) {
+            warmed = true;
+        }
+        for (int i = 0; i < RAIL_MOTORS; i++) {
+            if (!(a->mask & (1u << i))) {
+                continue;
+            }
+            int load = rail_hal_load(i);
+            if (load < 0) {
+                continue;
+            }
+            measuring = true;
+            if (load < RAIL_NOLOAD_SG) {
+                free = false;
+            }
+        }
+    }
+    if (!measuring || !warmed) {
+        noload_quiet = 0;
         return;
     }
-    homed = false;
-    stopping = true;
-    stop_reason = "stall";
-    for (int axis = 0; axis < RAIL_AXES; axis++) {
-        if (axes[axis].running && axes[axis].done + 1 < axes[axis].target) {
-            axes[axis].target = axes[axis].done + 1;
+    if (free) {
+        noload_quiet += seconds;
+        if (noload_quiet >= RAIL_NOLOAD_S) {
+            request_stop("noload");
         }
+    } else {
+        noload_quiet = 0;
     }
 }
 
@@ -606,6 +705,12 @@ void rail_motion_tick(float seconds)
 {
     rail_hal_lock();
     check_stall();
+    if (!stopping) {
+        check_pulse(seconds);
+    }
+    if (!stopping) {
+        check_noload(seconds);
+    }
     for (int axis = 0; axis < RAIL_AXES; axis++) {
         axis_t *a = &axes[axis];
         if (!a->running || follower(axis)) {

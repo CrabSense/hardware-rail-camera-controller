@@ -42,11 +42,14 @@ void rail_hal_speed(int axis, uint32_t hz)
         hw.peak = hz;
     }
 }
+void rail_hal_abort(int axis) { axis_running[axis] = 0; }
 void rail_hal_enable(bool on) { hw.enabled = on; }
 static unsigned stalls;
 static bool drivers_ok = true;
 unsigned rail_hal_stalls(void) { unsigned hit = stalls; stalls = 0; return hit; }
 bool rail_hal_drivers_ready(void) { return drivers_ok; }
+static int fake_load = -1;
+int rail_hal_load(int motor_index) { (void)motor_index; return fake_load; }
 
 /* Chạy mô phỏng tối đa seconds giây, dừng sớm khi mọi trục đã đứng. */
 /* 2026-12-01 10:29 (+07): độ lệch khỏi đường thẳng lớn nhất (tính bằng bước) đo sau mỗi nhịp. */
@@ -472,6 +475,29 @@ int main(void)
         assert(!s.moving && !s.homed && strcmp(s.error, "stall") == 0);
         assert(s.x < 399);
     }
+
+    /* hết xung: tick mà ISR không tăng done */
+    rail_motion_set_zero();
+    same(rail_motion_jog("p1", RAIL_X, 80, 50, 800, 600), NULL);
+    assert(status().moving);
+    for (int i = 0; i < 40; i++) {
+        rail_motion_tick(0.005f);
+    }
+    s = status();
+    assert(!s.moving && !s.homed);
+    same(s.result, "error");
+    same(s.error, "pulse");
+
+    /* TMC báo không tải khi SG gần max liên tục */
+    fake_load = 1000;
+    rail_motion_set_zero();
+    same(rail_motion_jog("n1", RAIL_X, 200, 50, 800, 600), NULL);
+    run(60);
+    s = status();
+    assert(!s.moving && !s.homed);
+    same(s.result, "error");
+    same(s.error, "noload");
+    fake_load = -1;
 
     puts("rail motion OK");
     return 0;

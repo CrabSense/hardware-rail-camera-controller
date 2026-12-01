@@ -153,6 +153,11 @@ bool rail_hal_drivers_ready(void)
     return missing == 0;
 }
 
+int rail_hal_load(int motor_index)
+{
+    return rail_tmc_load(motor_index);
+}
+
 int rail_tmc_load(int motor_index)
 {
     uint32_t value = 0;
