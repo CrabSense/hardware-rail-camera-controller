@@ -143,6 +143,19 @@ int main(void)
     rail_motion_tick(0.005f);
     assert(!hw.enabled);
     same(rail_motion_move("a", 10, 10, 0, 0, 0), "no_origin");
+
+    /* 2026-12-01 21:56 (+07): giữ hộ bốn góc, khởi động lại là mất, chuỗi lạ bị từ chối */
+    assert(strcmp(status().corners, ";;;") == 0);
+    same(rail_motion_set_corners("0,0;0,450;630.5,450;"), NULL);
+    assert(strcmp(status().corners, "0,0;0,450;630.5,450;") == 0);
+    same(rail_motion_set_corners("\"}"), "bad_request");
+    same(rail_motion_set_corners("0,0"), "bad_request");
+    same(rail_motion_set_corners(""), "bad_request");
+    rail_motion_forget_zero();                    /* bỏ gốc không xóa góc */
+    assert(strcmp(status().corners, "0,0;0,450;630.5,450;") == 0);
+    fresh();
+    assert(strcmp(status().corners, ";;;") == 0);
+    rail_motion_tick(0.005f);
     same(rail_motion_home("a", 0), "no_origin");
 
     /* đi tới đúng vị trí, hai động cơ đứng nhận cùng số xung, tăng tốc từ chậm */
@@ -158,7 +171,8 @@ int main(void)
     assert(!s.moving && s.homed);
     same(s.result, "done");
     same(s.last_id, "m1");
-    assert(fabsf(s.x - 120.5f) < 0.001f && fabsf(s.z - 40) < 0.001f);
+    /* 2026-12-01 20:01 (+07): lệnh move nhận tọa độ màn hình, vị trí controller là số đối. */
+    assert(fabsf(s.x + 120.5f) < 0.001f && fabsf(s.z + 40) < 0.001f);
     assert(hw.pulses[0] == 9640 && hw.pulses[1] == 16000 && hw.pulses[2] == 16000);
     assert(hw.peak <= 50 * 200);
     assert(took > 2.4 && took < 8);
@@ -166,7 +180,7 @@ int main(void)
 
     /* lệnh trùng mã không chạy thêm, kể cả khi đã xong */
     same(rail_motion_move("m1", 0, 0, 0, 0, 0), NULL);
-    assert(!status().moving && fabsf(status().x - 120.5f) < 0.001f);
+    assert(!status().moving && fabsf(status().x + 120.5f) < 0.001f);
 
     /* giới hạn mềm, máy chủ gửi kèm lệnh */
     same(rail_motion_move("l1", 801, 0, 0, 800, 600), "limit");
@@ -196,7 +210,7 @@ int main(void)
     run(10);
     s = status();
     same(s.result, "stopped");
-    assert(s.homed && s.x >= before && s.x < 500 && s.x - before < 60);
+    assert(s.homed && s.x <= before && s.x > -500 && before - s.x < 60);
 
     /* mất Wi-Fi: báo lỗi */
     same(rail_motion_move("m4", 500, 100, 100, 800, 600), NULL);
@@ -266,7 +280,7 @@ int main(void)
     run(10);
     s = status();
     same(s.result, "stopped");
-    assert(s.x < 300 && s.z < 300 && s.homed);
+    assert(s.x > -300 && s.z > -300 && s.homed);
 
     /* đảo chiều làm mất gốc; số vô lý bị thay bằng mặc định; hold = 0 thì thả động cơ */
     rail_config_t c;
@@ -281,7 +295,7 @@ int main(void)
     assert(c.spm[RAIL_X] == 80);
     rail_motion_set_zero();
     same(rail_motion_move("m7", 10, 0, 0, 0, 0), NULL);
-    assert(hw.level[0] == 1);
+    assert(hw.level[0] == 0);
     same(rail_motion_set_config(&c), "busy");
     same(rail_motion_set_zero(), "busy");
     run(30);
@@ -330,7 +344,7 @@ int main(void)
     run(30);
     same(rail_motion_move("z5", 300, 200, 100, 800, 600), NULL);
     run(60);
-    assert(fabsf(status().x - 300) < 0.001f && fabsf(status().z - 200) < 0.001f);
+    assert(fabsf(status().x + 300) < 0.001f && fabsf(status().z + 200) < 0.001f);
     /* máy chủ gửi giới hạn nhỏ hơn thì theo số nhỏ hơn */
     same(rail_motion_move("z6", 280, 0, 0, 250, 600), "limit");
     same(rail_motion_motor(1, 0), NULL);
@@ -442,13 +456,13 @@ int main(void)
                 assert(axis_running[RAIL_X] + axis_running[RAIL_Z] == 1);
                 memset(&path, 0, sizeof(path));
                 path.on = 1;
-                path.span[RAIL_X] = x;
-                path.span[RAIL_Z] = z;
+                path.span[RAIL_X] = -x;
+                path.span[RAIL_Z] = -z;
                 run(200);
                 path.on = 0;
                 s = status();
                 assert(!s.moving && strcmp(s.result, "done") == 0);
-                assert(fabsf(s.x - x) < 0.03f && fabsf(s.z - z) < 0.01f);
+                assert(fabsf(s.x + x) < 0.03f && fabsf(s.z + z) < 0.01f);
                 assert(path.worst < 0.05f);       /* không quá một bước */
                 assert(hw.pulses[0] == lroundf(x * 80) && hw.pulses[1] == lroundf(z * 400));
                 assert(hw.pulses[1] == hw.pulses[2]);
@@ -464,17 +478,17 @@ int main(void)
         same(rail_motion_home("back", RAIL_PERCENT(50)), NULL);
         memset(&path, 0, sizeof(path));
         path.on = 1;
-        path.start[RAIL_X] = 200;
-        path.start[RAIL_Z] = 100;
-        path.span[RAIL_X] = -200;
-        path.span[RAIL_Z] = -100;
+        path.start[RAIL_X] = -200;
+        path.start[RAIL_Z] = -100;
+        path.span[RAIL_X] = 200;
+        path.span[RAIL_Z] = 100;
         run(1.0);
         rail_motion_stop(NULL);
         run(200);
         path.on = 0;
         s = status();
         assert(!s.moving && s.homed && strcmp(s.result, "stopped") == 0);
-        assert(s.x > 1 && s.x < 199 && path.worst < 0.05f);
+        assert(s.x < -1 && s.x > -199 && path.worst < 0.05f);
         assert(fabsf(s.x - 2 * s.z) < 0.05f);
 
         /* kẹt ở động cơ của trục theo cũng dừng cả hai */
@@ -487,7 +501,7 @@ int main(void)
         run(5);
         s = status();
         assert(!s.moving && !s.homed && strcmp(s.error, "stall") == 0);
-        assert(s.x < 399);
+        assert(s.x > -399);
     }
 
     /* hết xung: tick mà ISR không tăng done */

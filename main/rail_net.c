@@ -151,6 +151,14 @@ static const char *run_command(const char *body, const char *cmd)
         rail_motion_forget_zero();
         return NULL;
     }
+    // 2026-12-01 21:56 (+07): giữ hộ bốn góc vùng chạy kiosk chuyển xuống.
+    if (strcmp(cmd, "corners") == 0) {
+        char data[RAIL_CORNERS_SIZE];
+        if (!json_field(body, "data", data, sizeof(data))) {
+            return "bad_request";
+        }
+        return rail_motion_set_corners(data);
+    }
     if (strcmp(cmd, "manual") == 0) {
         if (!number(body, "on", &value)) {
             return "bad_request";
@@ -217,7 +225,7 @@ static esp_err_t command_post(httpd_req_t *req)
 
 static esp_err_t status_get(httpd_req_t *req)
 {
-    char body[420];
+    char body[560];
     rail_status_t rail;
 
     rail_motion_status(&rail);
@@ -225,13 +233,13 @@ static esp_err_t status_get(httpd_req_t *req)
              "{\"deviceCode\":\"%s\",\"ip\":\"%s\",\"m1\":%d,\"m2\":%d,\"m3\":%d,"
              "\"rail\":{\"state\":\"%s\",\"homed\":%s,\"x\":%.2f,\"z\":%.2f,"
              "\"lastId\":\"%s\",\"result\":\"%s\",\"error\":\"%s\","
-             "\"camera\":%s,\"lamp\":%s,\"manual\":%s}}",
+             "\"camera\":%s,\"lamp\":%s,\"manual\":%s,\"corners\":\"%s\"}}",
              device_code, ip_text,
              rail.motor_on[0], rail.motor_on[1], rail.motor_on[2],
              rail.moving ? "moving" : "idle", rail.homed ? "true" : "false", rail.x, rail.z,
              rail.last_id, rail.result, rail.error,
              rail_camera_ready() ? "true" : "false", rail_lamp_is_on() ? "true" : "false",
-             rail.manual ? "true" : "false");
+             rail.manual ? "true" : "false", rail.corners);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, body);
 }
@@ -380,6 +388,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         rail_motion_stop("wifi");
         // 2026-11-30 17:03 (+07): mất Wi-Fi thì bắt đặt lại gốc, kể cả khi khung đang đứng yên.
         rail_motion_forget_zero();
+        // 2026-12-01 21:56 (+07): mất Wi-Fi thì xóa luôn bốn góc, phải ghi lại.
+        rail_motion_set_corners(RAIL_NO_CORNERS);
     }
     ip_text[0] = 0;
     /* ponytail: nối lại sau 1 giây cố định, chưa có backoff. */

@@ -55,6 +55,7 @@ static bool enabled;
 static char last_id[RAIL_ID_SIZE];
 static char result[8];
 static char error[16];
+static char corners[RAIL_CORNERS_SIZE];
 static const char *volatile stop_reason;
 static volatile bool stopping;
 static int32_t pulse_done[RAIL_AXES];
@@ -156,6 +157,8 @@ void rail_motion_init(const rail_config_t *config)
     last_id[0] = 0;
     result[0] = 0;
     error[0] = 0;
+    // 2026-12-01 21:56 (+07): vừa khởi động thì chưa có góc nào.
+    memcpy(corners, RAIL_NO_CORNERS, sizeof(RAIL_NO_CORNERS));
     /* Boot không bật EN. Giữ lực sau đặt gốc, lần đi đầu, hoặc lệnh Hold. */
     set_enabled(false);
 }
@@ -364,7 +367,9 @@ const char *rail_motion_move(const char *id, float x, float z, float speed, floa
         if (!inside(RAIL_X, x) || !inside(RAIL_Z, z)) {
             answer = "limit";
         } else {
-            int32_t target[RAIL_AXES] = { to_steps(RAIL_X, x), to_steps(RAIL_Z, z) };
+            // 2026-12-01 20:01 (+07): x, z là tọa độ trên màn hình (dương là vào trong khung), controller đếm ngược
+            // nên đổi dấu. Trước đây giữ nguyên dấu nên chạy tới hộp bị đi ngược chiều và kẹt.
+            int32_t target[RAIL_AXES] = { to_steps(RAIL_X, -x), to_steps(RAIL_Z, -z) };
             answer = go_to(id, target, speed);
         }
     }
@@ -606,7 +611,28 @@ void rail_motion_status(rail_status_t *status)
         const axis_t *a = &axes[axis_of(i)];
         status->motor_on[i] = a->running && (a->mask & (1u << i));
     }
+    copy(status->corners, sizeof(status->corners), corners);
     rail_hal_unlock();
+}
+
+// 2026-12-01 21:56 (+07): chỉ nhận số và dấu phân cách, vì chuỗi được trả lại nguyên trong JSON trạng thái.
+const char *rail_motion_set_corners(const char *data)
+{
+    size_t length = data == NULL ? 0 : strlen(data);
+    int parts = 0;
+    if (length >= RAIL_CORNERS_SIZE || length == 0 || strspn(data, "0123456789.,;-") != length) {
+        return "bad_request";
+    }
+    for (size_t i = 0; i < length; i++) {
+        parts += data[i] == ';';
+    }
+    if (parts != 3) {
+        return "bad_request";
+    }
+    rail_hal_lock();
+    memcpy(corners, data, length + 1);
+    rail_hal_unlock();
+    return NULL;
 }
 
 // 2026-11-30 22:42 (+07): kẹt hoặc chạm cuối ray: dừng ngay (không phanh dài để khỏi ép thêm), bỏ gốc vì đã mất bước.

@@ -16,6 +16,7 @@
 #define RAIL_Z           1
 #define RAIL_MOTORS      3
 #define RAIL_ID_SIZE     48
+#define RAIL_CORNERS_SIZE 96
 #define RAIL_MIN_HZ      50
 #define RAIL_MAX_HZ      8000
 #define RAIL_START_HZ    200
@@ -54,6 +55,7 @@ typedef struct {
     char result[8];              /* "", "done", "stopped", "error" */
     char error[16];
     bool motor_on[RAIL_MOTORS];
+    char corners[RAIL_CORNERS_SIZE];
 } rail_status_t;
 
 void rail_motion_defaults(rail_config_t *config);
@@ -89,6 +91,11 @@ const char *rail_motion_motor(int motor, int direction);
 void rail_motion_motor_hz(int motor, int hz);
 
 void rail_motion_status(rail_status_t *status);
+
+/* 2026-12-01 21:56 (+07): bốn góc vùng chạy do web ghi, controller chỉ giữ hộ trong RAM: "x,z;x,z;x,z;x,z", góc chưa ghi
+ * để trống. Khởi động lại hoặc mất Wi-Fi thì xóa (data = RAIL_NO_CORNERS). Trả NULL khi nhận, "bad_request" khi sai. */
+#define RAIL_NO_CORNERS ";;;"
+const char *rail_motion_set_corners(const char *data);
 
 /* Gọi đều đặn để tăng giảm tốc và tắt/giữ lực động cơ. */
 void rail_motion_tick(float seconds);
