@@ -22,7 +22,6 @@
 #include "rail_hw.h"
 #include "rail_motion.h"
 #include "rail_net.h"
-#include "rail_portal.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -479,6 +478,73 @@ static void telemetry_task(void *arg)
     }
 }
 
+// 2026-12-02 15:50 (+07): quét Wi-Fi xung quanh (chuyển từ rail_portal.c khi bỏ trang cấu hình). Mạng cùng tên lấy sóng mạnh nhất, xếp mạnh trước.
+static int rail_wifi_scan(char (*ssid)[WIFI_SSID_SIZE], int8_t *rssi, bool *secure, int max)
+{
+    uint16_t total = 0;
+    uint16_t number = 24;
+    wifi_ap_record_t *records;
+    int count = 0;
+
+    if (esp_wifi_scan_start(NULL, true) != ESP_OK) {
+        return 0;
+    }
+    esp_wifi_scan_get_ap_num(&total);
+    if (total < number) {
+        number = total;
+    }
+    records = calloc(24, sizeof(*records));
+    if (records == NULL) {
+        esp_wifi_clear_ap_list();
+        return 0;
+    }
+    if (esp_wifi_scan_get_ap_records(&number, records) != ESP_OK) {
+        number = 0;
+    }
+    for (int i = 0; i < number; i++) {
+        const char *name = (const char *)records[i].ssid;
+        int at = -1;
+        if (name[0] == 0) {
+            continue;
+        }
+        for (int k = 0; k < count; k++) {
+            if (strcmp(ssid[k], name) == 0) {
+                at = k;
+            }
+        }
+        if (at >= 0) {
+            if (records[i].rssi > rssi[at]) {
+                rssi[at] = records[i].rssi;
+            }
+            continue;
+        }
+        if (count == max) {
+            continue;
+        }
+        snprintf(ssid[count], WIFI_SSID_SIZE, "%s", name);
+        rssi[count] = records[i].rssi;
+        secure[count] = records[i].authmode != WIFI_AUTH_OPEN;
+        count++;
+    }
+    free(records);
+    /* Mạnh trước. */
+    for (int a = 1; a < count; a++) {
+        for (int b = a; b > 0 && rssi[b] > rssi[b - 1]; b--) {
+            char name[WIFI_SSID_SIZE];
+            int8_t level = rssi[b];
+            bool lock = secure[b];
+            memcpy(name, ssid[b], sizeof(name));
+            memcpy(ssid[b], ssid[b - 1], sizeof(name));
+            memcpy(ssid[b - 1], name, sizeof(name));
+            rssi[b] = rssi[b - 1];
+            secure[b] = secure[b - 1];
+            rssi[b - 1] = level;
+            secure[b - 1] = lock;
+        }
+    }
+    return count;
+}
+
 // 2026-12-02 11:09 (+07): thử các mạng đã lưu đang có sóng, mạnh nhất trước; mỗi mạng chờ tối đa 10 giây.
 static bool connect_known(const wifi_list_t *list)
 {
@@ -514,6 +580,22 @@ static bool connect_known(const wifi_list_t *list)
     return false;
 }
 
+// 2026-12-02 15:50 (+07): chưa vào được mạng đã lưu thì cứ 30 giây quét và thử lại; vào được thì chạy như bình thường.
+static void retry_task(void *arg)
+{
+    static wifi_list_t list;
+    (void)arg;
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(30000));
+        rail_wifi_load(&list);
+        if (list.count > 0 && connect_known(&list)) {
+            sta_mode = true;
+            xTaskCreate(telemetry_task, "tele", 8192, NULL, 4, NULL);
+            vTaskDelete(NULL);
+        }
+    }
+}
+
 void rail_net_start(void)
 {
     static wifi_list_t list;
@@ -540,9 +622,13 @@ void rail_net_start(void)
         xTaskCreate(telemetry_task, "tele", 8192, NULL, 4, NULL);
         return;
     }
-    /* Chưa có mạng nào hoặc không vào được mạng nào: mở trang cấu hình Wi-Fi. */
+    // 2026-12-02 15:50 (+07): bỏ trang cấu hình qua Wi-Fi. Thêm mạng bằng lệnh `wifi TEN|MATKHAU` qua cáp (tối đa 5).
     esp_wifi_disconnect();
-    snprintf(ip_text, sizeof(ip_text), "192.168.4.1");
-    ESP_LOGI(TAG, "khai bao %s", device_code);
-    rail_portal_run(device_code);
+    ip_text[0] = 0;
+    if (list.count == 0) {
+        ESP_LOGW(TAG, "chua luu wifi nao, go: wifi TEN|MATKHAU");
+        return;
+    }
+    ESP_LOGW(TAG, "chua vao duoc mang nao, thu lai moi 30 giay");
+    xTaskCreate(retry_task, "wifi_retry", 6144, NULL, 3, NULL);
 }

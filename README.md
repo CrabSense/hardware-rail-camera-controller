@@ -99,7 +99,7 @@ mỗi lệnh `jog` tối đa `jogmax`.
 
 ## Giao tiếp với kiosk
 
-Chưa lưu Wi-Fi thì mạch phát mạng mở `RailCam-XXXX` tại `192.168.4.1`;
+Chưa lưu Wi-Fi thì mạch chỉ nhận lệnh qua cáp (xem `wifi TEN|MATKHAU`);
 `POST /api/provision` nhận `{"ssid","password","kioskUrl"}`.
 
 | Đường dẫn | Nội dung |
@@ -115,13 +115,14 @@ Lệnh trùng `id` với lệnh vừa nhận không làm khung chạy thêm. M�
 
 Cứ 5 giây mạch gửi `/api/telemetry`, mỗi 15 giây gửi `/api/controllers/register` tới kiosk.
 
-## Đổi Wi-Fi không cần cáp (2026-12-02 11:15)
+## Lưu nhiều Wi-Fi (2026-12-02 15:50)
 
-- Controller lưu tối đa 5 Wi-Fi, mỗi mạng có địa chỉ Kiosk riêng. Khi bật nguồn, nó quét và nối vào mạng đã lưu có sóng mạnh nhất.
-- Không nối được mạng nào thì phát Wi-Fi mở `RailCam-XXXX`. Máy tính hoặc điện thoại nối vào sẽ tự hiện trang cấu hình (nếu không, mở http://192.168.4.1). Chọn mạng, nhập mật khẩu và địa chỉ Kiosk (xem IPv4 của laptop bằng `ipconfig`), bấm Lưu; controller khởi động lại và nối.
-- Trang cấu hình không có lệnh điều khiển chuyển động. Không ai nối vào sau 180 giây thì controller khởi động lại và thử lại các mạng đã lưu. Mất Wi-Fi lâu cũng tự khởi động lại.
+- Lưu tối đa 5 Wi-Fi bằng lệnh qua cáp: `wifi TEN|MATKHAU` (gõ lại cho từng mạng, rồi bấm reset). Lệnh `kiosk URL` đặt địa chỉ Kiosk.
+- Khi bật nguồn, mạch quét và nối vào mạng đã lưu có sóng mạnh nhất; không được thì thử mạng khác. Chưa vào được mạng nào thì cứ 30 giây quét và thử lại, không cần reset.
+- Mất Wi-Fi lâu (25 lần liên tiếp) thì mạch tự khởi động lại để thử các mạng đã lưu.
+- Đã bỏ trang cấu hình Wi-Fi qua mạng `RailCam-XXXX` (Windows không nối được).
 - Chưa hỗ trợ Wi-Fi có trang đăng nhập (khách sạn, quán cà phê).
-- Phần logic được thử trên máy tính; phần Wi-Fi/DNS/HTTP chưa thử trên mạch thật.
+- Phần logic danh sách Wi-Fi được thử trên máy tính; phần nối mạng chưa thử trên mạch thật.
 
 ## Bài thử trên máy tính
 
