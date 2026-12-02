@@ -7,3 +7,4 @@ dependencies.lock
 *.elf
 *.bin
 *.map
+main/rail_wifi_defaults.h

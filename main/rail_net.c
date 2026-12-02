@@ -1,3 +1,10 @@
+/*
+ * 2026-11-29 20:59 (+07): lệnh theo mm (move, home, jog, setzero, stop, lamp), trạng thái khung ray,
+ * lấy ảnh qua /api/capture và dừng khung khi mất Wi-Fi.
+ * 2026-11-30 17:04 (+07): thêm lệnh unzero; mất Wi-Fi thì bỏ gốc.
+ * 2026-11-30 22:42 (+07): tốc độ theo phần trăm ("percent"), lệnh manual (chỉnh tay).
+ */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,24 +16,42 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "nvs.h"
-#include "nvs_flash.h"
 #include "esp_system.h"
 #include "json_field.h"
+#include "rail_camera.h"
+#include "rail_hw.h"
+#include "rail_motion.h"
 #include "rail_net.h"
+#if __has_include("rail_wifi_defaults.h")
+#include "rail_wifi_defaults.h"
+#else
+#include "rail_wifi_defaults.example.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define RAIL_FIRMWARE "1.0.0"
+#define RAIL_FIRMWARE "2.0.0"
 #define RAIL_HARDWARE "JC-ESP32P4-M3"
 
 static const char *TAG = "rail_net";
+
+// 2026-12-02 15:55 (+07): danh sách Wi-Fi ghi sẵn; dòng cuối NULL để kết thúc.
+static const struct {
+    const char *ssid;
+    const char *pass;
+    const char *kiosk;
+} defaults[] = {
+    RAIL_WIFI_DEFAULTS
+    { NULL, NULL, NULL }
+};
 static char kiosk_url[80];
+static char active_ssid[WIFI_SSID_SIZE];
+static int lost_count;
 static char ip_text[16];
 static char device_code[24];
 static char mac_text[18];
 static bool http_started;
 static bool sta_mode;
-static int cap_seen;
 
 static void nvs_put(const char *key, const char *value)
 {
@@ -52,118 +77,291 @@ static bool nvs_get(const char *key, char *out, size_t out_len)
     return err == ESP_OK && out[0] != 0;
 }
 
-void rail_save_wifi(const char *ssid, const char *password)
+// 2026-12-02 11:09 (+07): lưu tối đa 5 Wi-Fi (mỗi mạng có địa chỉ Kiosk riêng) thành một khối trong NVS.
+static void load_stored(wifi_list_t *list)
 {
-    nvs_put("ssid", ssid);
-    nvs_put("pass", password);
+    nvs_handle_t handle;
+    size_t len = sizeof(*list);
+    char ssid[WIFI_SSID_SIZE];
+    char pass[WIFI_PASS_SIZE];
+    char kiosk[WIFI_KIOSK_SIZE];
+
+    memset(list, 0, sizeof(*list));
+    if (nvs_open("rail", NVS_READONLY, &handle) == ESP_OK) {
+        esp_err_t err = nvs_get_blob(handle, "nets", list, &len);
+        nvs_close(handle);
+        if (err == ESP_OK && len == sizeof(*list)) {
+            wifi_list_fix(list);
+            return;
+        }
+        memset(list, 0, sizeof(*list));
+    }
+    /* Bản cũ chỉ lưu một mạng bằng khóa ssid, pass, kiosk: đưa vào danh sách. */
+    if (nvs_get("ssid", ssid, sizeof(ssid))) {
+        nvs_get("pass", pass, sizeof(pass));
+        nvs_get("kiosk", kiosk, sizeof(kiosk));
+        wifi_list_add(list, ssid, pass, kiosk);
+    }
 }
 
+// 2026-12-02 15:55 (+07): Wi-Fi ghi sẵn trong code (rail_wifi_defaults.h) luôn được thêm vào danh sách mỗi lần bật nguồn,
+// nạp lại code là cập nhật mật khẩu/Kiosk. Mạng thêm bằng lệnh `wifi` vẫn giữ, tối đa 5 mạng.
+void rail_wifi_load(wifi_list_t *list)
+{
+    load_stored(list);
+    for (int i = 0; defaults[i].ssid != NULL; i++) {
+        wifi_list_add(list, defaults[i].ssid, defaults[i].pass, defaults[i].kiosk);
+    }
+}
+
+void rail_wifi_store(const wifi_list_t *list)
+{
+    nvs_handle_t handle;
+
+    if (nvs_open("rail", NVS_READWRITE, &handle) != ESP_OK) {
+        return;
+    }
+    nvs_set_blob(handle, "nets", list, sizeof(*list));
+    nvs_commit(handle);
+    nvs_close(handle);
+}
+
+void rail_save_wifi(const char *ssid, const char *password)
+{
+    static wifi_list_t list;
+
+    rail_wifi_load(&list);
+    wifi_list_add(&list, ssid, password, "");
+    rail_wifi_store(&list);
+}
+
+/* Địa chỉ Kiosk gắn với mạng đang dùng; chưa vào mạng nào thì lưu làm địa chỉ chung. */
 void rail_save_kiosk(const char *url)
 {
+    static wifi_list_t list;
+    int found;
+
     snprintf(kiosk_url, sizeof(kiosk_url), "%s", url);
     nvs_put("kiosk", kiosk_url);
+    if (active_ssid[0] == 0) {
+        return;
+    }
+    rail_wifi_load(&list);
+    found = wifi_list_find(&list, active_ssid);
+    if (found >= 0) {
+        snprintf(list.net[found].kiosk, sizeof(list.net[found].kiosk), "%s", url);
+        rail_wifi_store(&list);
+    }
+}
+
+void rail_net_describe(char *out, size_t out_len)
+{
+    snprintf(out, out_len, "%s ip %s kiosk %s", device_code,
+             ip_text[0] ? ip_text : "chua co", kiosk_url[0] ? kiosk_url : "chua dat");
+}
+
+static bool read_body(httpd_req_t *req, char *body, size_t cap);
+
+static bool number(const char *body, const char *key, float *out)
+{
+    char text[24];
+    char *end;
+
+    if (!json_field(body, key, text, sizeof(text))) {
+        return false;
+    }
+    *out = strtof(text, &end);
+    return end != text && *end == 0 && isfinite(*out);
+}
+
+/* Trả NULL khi mạch nhận lệnh, ngược lại trả mã lỗi. */
+static const char *run_command(const char *body, const char *cmd)
+{
+    char id[RAIL_ID_SIZE];
+    char axis[4];
+    float x = 0;
+    float z = 0;
+    float distance = 0;
+    float speed = 0;
+    float max_x = 0;
+    float max_z = 0;
+    float channel = 0;
+    float value = 0;
+    float percent = 0;
+
+    if (!json_field(body, "id", id, sizeof(id))) {
+        id[0] = 0;
+    }
+    for (char *c = id; *c != 0; c++) {
+        if (*c == '\\' || (unsigned char)*c < 32) {
+            *c = '_';
+        }
+    }
+    number(body, "speed", &speed);
+    /* 2026-11-30 22:42 (+07): phần trăm được ưu tiên hơn mm/s. Số âm gửi lên bị bỏ qua. */
+    if (speed < 0) {
+        speed = 0;
+    }
+    if (number(body, "percent", &percent) && percent >= 1) {
+        speed = RAIL_PERCENT(percent > 100 ? 100 : percent);
+    }
+    number(body, "maxX", &max_x);
+    number(body, "maxZ", &max_z);
+    bool one_motor = number(body, "channel", &channel);
+
+    if (strcmp(cmd, "move") == 0) {
+        if (!number(body, "x", &x) || !number(body, "z", &z)) {
+            return "bad_request";
+        }
+        return rail_motion_move(id, x, z, speed, max_x, max_z);
+    }
+    if (strcmp(cmd, "home") == 0) {
+        return rail_motion_home(id, speed);
+    }
+    if (strcmp(cmd, "jog") == 0) {
+        if (!json_field(body, "axis", axis, sizeof(axis)) || (strcmp(axis, "x") != 0 && strcmp(axis, "z") != 0)
+                || !number(body, "distance", &distance)) {
+            return "bad_request";
+        }
+        return rail_motion_jog(id, axis[0] == 'x' ? RAIL_X : RAIL_Z, distance, speed, max_x, max_z);
+    }
+    if (strcmp(cmd, "setzero") == 0) {
+        return rail_motion_set_zero();
+    }
+    // 2026-11-30 17:03 (+07): kiosk bắt bỏ gốc sau khi mất mạng hoặc lỗi chuyển động.
+    if (strcmp(cmd, "unzero") == 0) {
+        rail_motion_forget_zero();
+        return NULL;
+    }
+    // 2026-12-01 21:56 (+07): giữ hộ bốn góc vùng chạy kiosk chuyển xuống.
+    if (strcmp(cmd, "corners") == 0) {
+        char data[RAIL_CORNERS_SIZE];
+        if (!json_field(body, "data", data, sizeof(data))) {
+            return "bad_request";
+        }
+        return rail_motion_set_corners(data);
+    }
+    if (strcmp(cmd, "manual") == 0) {
+        if (!number(body, "on", &value)) {
+            return "bad_request";
+        }
+        return rail_motion_manual(value != 0);
+    }
+    if (strcmp(cmd, "stop") == 0 && !one_motor) {
+        rail_motion_stop(NULL);
+        return NULL;
+    }
+    if (strcmp(cmd, "lamp") == 0) {
+        if (!number(body, "on", &value)) {
+            return "bad_request";
+        }
+        rail_lamp(value != 0);
+        return NULL;
+    }
+    /* Lệnh chạy thử từng động cơ. */
+    if (!one_motor || channel < 1 || channel > RAIL_MOTORS) {
+        return "bad_request";
+    }
+    if (strcmp(cmd, "hz") == 0) {
+        if (!number(body, "hz", &value)) {
+            return "bad_request";
+        }
+        rail_motion_motor_hz((int)channel, (int)value);
+        return NULL;
+    }
+    if (strcmp(cmd, "fwd") == 0) {
+        return rail_motion_motor((int)channel, 1);
+    }
+    if (strcmp(cmd, "rev") == 0) {
+        return rail_motion_motor((int)channel, -1);
+    }
+    if (strcmp(cmd, "stop") == 0) {
+        return rail_motion_motor((int)channel, 0);
+    }
+    return "bad_request";
 }
 
 static esp_err_t command_post(httpd_req_t *req)
 {
-    char body[160];
-    char cmd[8];
-    char channel_text[8];
-    char hz_text[8];
-    int hz = 0;
-    int channel = 0;
-    int received;
+    char body[320];
+    char cmd[12];
+    char answer[64];
+    const char *error;
 
-    if (req->content_len <= 0 || req->content_len >= (int)sizeof(body)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body");
+    if (!read_body(req, body, sizeof(body))) {
         return ESP_FAIL;
     }
-    received = httpd_req_recv(req, body, req->content_len);
-    if (received <= 0) {
-        return ESP_FAIL;
-    }
-    body[received] = 0;
     if (!json_field(body, "command", cmd, sizeof(cmd))) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "command");
         return ESP_FAIL;
     }
-    if (json_field(body, "channel", channel_text, sizeof(channel_text))) {
-        channel = atoi(channel_text);
-    }
-    if (json_field(body, "hz", hz_text, sizeof(hz_text))) {
-        hz = atoi(hz_text);
+    error = run_command(body, cmd);
+    if (error == NULL) {
+        snprintf(answer, sizeof(answer), "{\"success\":true}");
+    } else {
+        snprintf(answer, sizeof(answer), "{\"success\":false,\"error\":\"%s\"}", error);
     }
     httpd_resp_set_type(req, "application/json");
-    if (strcmp(cmd, "cap") == 0) {
-        cap_seen = 1;
-        return httpd_resp_sendstr(req, "{\"success\":true}");
-    }
-    if (!motor_exec(channel, cmd, hz)) {
-        return httpd_resp_sendstr(req, "{\"success\":false}");
-    }
-    return httpd_resp_sendstr(req, "{\"success\":true}");
+    return httpd_resp_sendstr(req, answer);
 }
 
 static esp_err_t status_get(httpd_req_t *req)
 {
-    char body[160];
+    char body[560];
+    rail_status_t rail;
+
+    rail_motion_status(&rail);
     snprintf(body, sizeof(body),
-             "{\"deviceCode\":\"%s\",\"ip\":\"%s\",\"m1\":%d,\"m2\":%d,\"m3\":%d,\"cap\":%d}",
+             "{\"deviceCode\":\"%s\",\"ip\":\"%s\",\"m1\":%d,\"m2\":%d,\"m3\":%d,"
+             "\"rail\":{\"state\":\"%s\",\"homed\":%s,\"x\":%.2f,\"z\":%.2f,"
+             "\"lastId\":\"%s\",\"result\":\"%s\",\"error\":\"%s\","
+             "\"camera\":%s,\"lamp\":%s,\"manual\":%s,\"corners\":\"%s\"}}",
              device_code, ip_text,
-             motor_running(1), motor_running(2), motor_running(3), cap_seen);
+             rail.motor_on[0], rail.motor_on[1], rail.motor_on[2],
+             rail.moving ? "moving" : "idle", rail.homed ? "true" : "false", rail.x, rail.z,
+             rail.last_id, rail.result, rail.error,
+             rail_camera_ready() ? "true" : "false", rail_lamp_is_on() ? "true" : "false",
+             rail.manual ? "true" : "false", rail.corners);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, body);
 }
 
+static esp_err_t capture_get(httpd_req_t *req)
+{
+    const uint8_t *jpeg;
+    size_t size;
+    esp_err_t err = rail_camera_capture(&jpeg, &size);
+
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "chup loi: %s", esp_err_to_name(err));
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"camera\"}");
+    }
+    httpd_resp_set_type(req, "image/jpeg");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    err = httpd_resp_send(req, (const char *)jpeg, (ssize_t)size);
+    rail_camera_release();
+    return err;
+}
+
 static bool read_body(httpd_req_t *req, char *body, size_t cap)
 {
-    int received;
+    size_t total = 0;
 
     if (req->content_len <= 0 || (size_t)req->content_len >= cap) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body");
         return false;
     }
-    received = httpd_req_recv(req, body, req->content_len);
-    if (received <= 0) {
-        return false;
-    }
-    body[received] = 0;
-    return true;
-}
-
-static esp_err_t provision_post(httpd_req_t *req)
-{
-    char body[384];
-    char ssid[33];
-    char password[65];
-    char kiosk[80];
-
-    if (sta_mode) {
-        httpd_resp_set_type(req, "application/json");
-        return httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"da co wifi\"}");
-    }
-    if (!read_body(req, body, sizeof(body))) {
-        return ESP_FAIL;
-    }
-    httpd_resp_set_type(req, "application/json");
-    if (!json_field(body, "ssid", ssid, sizeof(ssid)) || ssid[0] == 0) {
-        if (!json_field(body, "kioskUrl", kiosk, sizeof(kiosk)) || kiosk[0] == 0) {
-            return httpd_resp_sendstr(req, "{\"success\":false,\"message\":\"ssid\"}");
+    while (total < (size_t)req->content_len) {
+        int received = httpd_req_recv(req, body + total, req->content_len - total);
+        if (received <= 0) {
+            return false;
         }
-        rail_save_kiosk(kiosk);
-        return httpd_resp_sendstr(req, "{\"success\":true,\"message\":\"da luu kiosk\"}");
+        total += (size_t)received;
     }
-    if (!json_field(body, "password", password, sizeof(password))) {
-        password[0] = 0;
-    }
-    rail_save_wifi(ssid, password);
-    if (json_field(body, "kioskUrl", kiosk, sizeof(kiosk)) && kiosk[0] != 0) {
-        rail_save_kiosk(kiosk);
-    }
-    httpd_resp_sendstr(req, "{\"success\":true,\"message\":\"da luu, reset\"}");
-    vTaskDelay(pdMS_TO_TICKS(400));
-    esp_restart();
-    return ESP_OK;
+    body[total] = 0;
+    return true;
 }
 
 static esp_err_t info_get(httpd_req_t *req)
@@ -195,23 +393,25 @@ static void start_http(void)
         .method = HTTP_GET,
         .handler = status_get,
     };
-    httpd_uri_t provision = {
-        .uri = "/api/provision",
-        .method = HTTP_POST,
-        .handler = provision_post,
-    };
     httpd_uri_t info = {
         .uri = "/api/info",
         .method = HTTP_GET,
         .handler = info_get,
     };
+    httpd_uri_t capture = {
+        .uri = "/api/capture",
+        .method = HTTP_GET,
+        .handler = capture_get,
+    };
+    config.stack_size = 8192;
+    config.lru_purge_enable = true;
     if (http_started || httpd_start(&server, &config) != ESP_OK) {
         return;
     }
     httpd_register_uri_handler(server, &command);
     httpd_register_uri_handler(server, &status);
-    httpd_register_uri_handler(server, &provision);
     httpd_register_uri_handler(server, &info);
+    httpd_register_uri_handler(server, &capture);
     http_started = true;
     ESP_LOGI(TAG, "http 80");
 }
@@ -224,10 +424,19 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (!sta_mode || id != WIFI_EVENT_STA_DISCONNECTED) {
         return;
     }
+    /* Chỉ dừng khi đang có mạng rồi mất; chưa vào được mạng thì vẫn thử bằng cáp được. */
+    if (ip_text[0] != 0) {
+        rail_motion_stop("wifi");
+        // 2026-11-30 17:03 (+07): mất Wi-Fi thì bắt đặt lại gốc, kể cả khi khung đang đứng yên.
+        rail_motion_forget_zero();
+        // 2026-12-01 21:56 (+07): mất Wi-Fi thì xóa luôn bốn góc, phải ghi lại.
+        rail_motion_set_corners(RAIL_NO_CORNERS);
+    }
     ip_text[0] = 0;
-    motor_exec(1, "stop", 0);
-    motor_exec(2, "stop", 0);
-    motor_exec(3, "stop", 0);
+    // 2026-12-02 11:09 (+07): mất mạng quá lâu thì khởi động lại để thử mạng khác đã lưu, rồi mở trang cấu hình.
+    if (++lost_count >= 25) {
+        esp_restart();
+    }
     /* ponytail: nối lại sau 1 giây cố định, chưa có backoff. */
     vTaskDelay(pdMS_TO_TICKS(1000));
     esp_wifi_connect();
@@ -240,6 +449,7 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     (void)base;
     (void)id;
     snprintf(ip_text, sizeof(ip_text), IPSTR, IP2STR(&event->ip_info.ip));
+    lost_count = 0;
     ESP_LOGI(TAG, "ip %s", ip_text);
     start_http();
 }
@@ -278,6 +488,8 @@ static void telemetry_task(void *arg)
                      device_code, device_code, mac_text, ip_text);
             post_json(url, body);
         }
+        rail_status_t rail;
+        rail_motion_status(&rail);
         snprintf(url, sizeof(url), "%s/api/telemetry", kiosk_url);
         snprintf(body, sizeof(body),
                  "{\"deviceCode\":\"%s\",\"mac\":\"%s\",\"ipAddress\":\"%s\","
@@ -286,26 +498,137 @@ static void telemetry_task(void *arg)
                  "{\"pin\":2,\"sensor\":\"m2\",\"val\":%d,\"unit\":\"run\"},"
                  "{\"pin\":3,\"sensor\":\"m3\",\"val\":%d,\"unit\":\"run\"}]}",
                  device_code, mac_text, ip_text,
-                 motor_running(1), motor_running(2), motor_running(3));
+                 rail.motor_on[0], rail.motor_on[1], rail.motor_on[2]);
         post_json(url, body);
+    }
+}
+
+// 2026-12-02 15:50 (+07): quét Wi-Fi xung quanh (chuyển từ rail_portal.c khi bỏ trang cấu hình). Mạng cùng tên lấy sóng mạnh nhất, xếp mạnh trước.
+static int rail_wifi_scan(char (*ssid)[WIFI_SSID_SIZE], int8_t *rssi, bool *secure, int max)
+{
+    uint16_t total = 0;
+    uint16_t number = 24;
+    wifi_ap_record_t *records;
+    int count = 0;
+
+    if (esp_wifi_scan_start(NULL, true) != ESP_OK) {
+        return 0;
+    }
+    esp_wifi_scan_get_ap_num(&total);
+    if (total < number) {
+        number = total;
+    }
+    records = calloc(24, sizeof(*records));
+    if (records == NULL) {
+        esp_wifi_clear_ap_list();
+        return 0;
+    }
+    if (esp_wifi_scan_get_ap_records(&number, records) != ESP_OK) {
+        number = 0;
+    }
+    for (int i = 0; i < number; i++) {
+        const char *name = (const char *)records[i].ssid;
+        int at = -1;
+        if (name[0] == 0) {
+            continue;
+        }
+        for (int k = 0; k < count; k++) {
+            if (strcmp(ssid[k], name) == 0) {
+                at = k;
+            }
+        }
+        if (at >= 0) {
+            if (records[i].rssi > rssi[at]) {
+                rssi[at] = records[i].rssi;
+            }
+            continue;
+        }
+        if (count == max) {
+            continue;
+        }
+        snprintf(ssid[count], WIFI_SSID_SIZE, "%s", name);
+        rssi[count] = records[i].rssi;
+        secure[count] = records[i].authmode != WIFI_AUTH_OPEN;
+        count++;
+    }
+    free(records);
+    /* Mạnh trước. */
+    for (int a = 1; a < count; a++) {
+        for (int b = a; b > 0 && rssi[b] > rssi[b - 1]; b--) {
+            char name[WIFI_SSID_SIZE];
+            int8_t level = rssi[b];
+            bool lock = secure[b];
+            memcpy(name, ssid[b], sizeof(name));
+            memcpy(ssid[b], ssid[b - 1], sizeof(name));
+            memcpy(ssid[b - 1], name, sizeof(name));
+            rssi[b] = rssi[b - 1];
+            secure[b] = secure[b - 1];
+            rssi[b - 1] = level;
+            secure[b - 1] = lock;
+        }
+    }
+    return count;
+}
+
+// 2026-12-02 11:09 (+07): thử các mạng đã lưu đang có sóng, mạnh nhất trước; mỗi mạng chờ tối đa 10 giây.
+static bool connect_known(const wifi_list_t *list)
+{
+    static char seen_ssid[20][WIFI_SSID_SIZE];
+    int8_t rssi[20];
+    bool secure[20];
+    int order[WIFI_MAX];
+    int seen = rail_wifi_scan(seen_ssid, rssi, secure, 20);
+    int count = wifi_list_order(list, (const char (*)[WIFI_SSID_SIZE])seen_ssid, rssi, seen, order);
+
+    for (int k = 0; k < count; k++) {
+        const wifi_net_t *net = &list->net[order[k]];
+        wifi_config_t wifi = {0};
+
+        strncpy((char *)wifi.sta.ssid, net->ssid, sizeof(wifi.sta.ssid) - 1);
+        strncpy((char *)wifi.sta.password, net->pass, sizeof(wifi.sta.password) - 1);
+        wifi.sta.threshold.authmode = WIFI_AUTH_OPEN;
+        esp_wifi_disconnect();
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi));
+        ESP_ERROR_CHECK(esp_wifi_connect());
+        for (int wait = 0; wait < 100 && ip_text[0] == 0; wait++) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        if (ip_text[0] != 0) {
+            snprintf(active_ssid, sizeof(active_ssid), "%s", net->ssid);
+            if (net->kiosk[0] != 0) {
+                snprintf(kiosk_url, sizeof(kiosk_url), "%s", net->kiosk);
+            }
+            ESP_LOGI(TAG, "da vao wifi %s", net->ssid);
+            return true;
+        }
+    }
+    return false;
+}
+
+// 2026-12-02 15:50 (+07): chưa vào được mạng đã lưu thì cứ 30 giây quét và thử lại; vào được thì chạy như bình thường.
+static void retry_task(void *arg)
+{
+    static wifi_list_t list;
+    (void)arg;
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(30000));
+        rail_wifi_load(&list);
+        if (list.count > 0 && connect_known(&list)) {
+            sta_mode = true;
+            xTaskCreate(telemetry_task, "tele", 8192, NULL, 4, NULL);
+            vTaskDelete(NULL);
+        }
     }
 }
 
 void rail_net_start(void)
 {
-    char ssid[33];
-    char password[65];
+    static wifi_list_t list;
     uint8_t mac[6];
     wifi_init_config_t wifi_init = WIFI_INIT_CONFIG_DEFAULT();
-    wifi_config_t wifi = {0};
-    esp_err_t nvs_err = nvs_flash_init();
 
-    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        nvs_err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(nvs_err);
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    // 2026-12-02 15:55 (+07): lấy từ máy bạn đã sửa trên mạch: ESP32-P4 dùng Wi-Fi qua C6 nên đọc MAC gốc (ESP_MAC_BASE) mới ổn định.
+    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_BASE));
     snprintf(mac_text, sizeof(mac_text), "%02X:%02X:%02X:%02X:%02X:%02X",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     snprintf(device_code, sizeof(device_code), "RailCam-%02X%02X", mac[4], mac[5]);
@@ -313,33 +636,25 @@ void rail_net_start(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     ESP_ERROR_CHECK(esp_wifi_init(&wifi_init));
-    if (!nvs_get("ssid", ssid, sizeof(ssid))) {
-        esp_netif_create_default_wifi_ap();
-        memcpy(wifi.ap.ssid, device_code, strlen(device_code));
-        wifi.ap.ssid_len = (uint8_t)strlen(device_code);
-        wifi.ap.channel = 1;
-        wifi.ap.max_connection = 2;
-        wifi.ap.authmode = WIFI_AUTH_OPEN;
-        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
-        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi));
-        ESP_ERROR_CHECK(esp_wifi_start());
-        snprintf(ip_text, sizeof(ip_text), "192.168.4.1");
-        ESP_LOGI(TAG, "khai bao %s", device_code);
-        start_http();
-        return;
-    }
-    nvs_get("pass", password, sizeof(password));
-
-    sta_mode = true;
     esp_netif_create_default_wifi_sta();
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, on_wifi, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_ip, NULL));
-    strncpy((char *)wifi.sta.ssid, ssid, sizeof(wifi.sta.ssid) - 1);
-    strncpy((char *)wifi.sta.password, password, sizeof(wifi.sta.password) - 1);
-    wifi.sta.threshold.authmode = WIFI_AUTH_OPEN;
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi));
     ESP_ERROR_CHECK(esp_wifi_start());
-    ESP_ERROR_CHECK(esp_wifi_connect());
-    xTaskCreate(telemetry_task, "tele", 8192, NULL, 4, NULL);
+
+    rail_wifi_load(&list);
+    if (list.count > 0 && connect_known(&list)) {
+        sta_mode = true;
+        xTaskCreate(telemetry_task, "tele", 8192, NULL, 4, NULL);
+        return;
+    }
+    // 2026-12-02 15:50 (+07): bỏ trang cấu hình qua Wi-Fi. Thêm mạng bằng lệnh `wifi TEN|MATKHAU` qua cáp (tối đa 5).
+    esp_wifi_disconnect();
+    ip_text[0] = 0;
+    if (list.count == 0) {
+        ESP_LOGW(TAG, "chua luu wifi nao, go: wifi TEN|MATKHAU");
+        return;
+    }
+    ESP_LOGW(TAG, "chua vao duoc mang nao, thu lai moi 30 giay");
+    xTaskCreate(retry_task, "wifi_retry", 6144, NULL, 3, NULL);
 }

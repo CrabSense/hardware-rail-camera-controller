@@ -1,0 +1,11 @@
+menu "CrabSense rail camera"
+
+    config RAIL_CAMERA_SCL_GPIO
+        int "Camera SCCB SCL GPIO"
+        default 8
+
+    config RAIL_CAMERA_SDA_GPIO
+        int "Camera SCCB SDA GPIO"
+        default 7
+
+endmenu

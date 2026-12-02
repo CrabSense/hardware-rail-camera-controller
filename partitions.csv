@@ -1,0 +1,5 @@
+# 2026-11-29 20:55 (+07): giữ nguyên vị trí nvs để không mất Wi-Fi đã lưu; ứng dụng 4 MB.
+# Name,   Type, SubType, Offset,  Size,
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 4M,
