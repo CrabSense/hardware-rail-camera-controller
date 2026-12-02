@@ -44,7 +44,7 @@ Gõ lệnh qua cổng USB nối UART (cổng cho `monitor`), 115200. Thoát `mon
 | Lệnh | Việc làm |
 |---|---|
 | `help`, `status` | Danh sách lệnh, trạng thái và cấu hình |
-| `wifi TEN|MATKHAU` | Lưu Wi-Fi, sau đó bấm reset |
+| `wifi TEN|MATKHAU` | Thêm Wi-Fi vào danh sách đã lưu (tối đa 5), sau đó bấm reset |
 | `kiosk http://IP:8090` | Địa chỉ kiosk |
 | `1 fwd`, `1 rev`, `1 stop`, `1 hz 800` | Chạy thử từng động cơ 1..3 (làm mất gốc) |
 | `dir 2 1` | Đảo chiều động cơ 2 (`0` là bỏ đảo) |
@@ -115,12 +115,21 @@ Lệnh trùng `id` với lệnh vừa nhận không làm khung chạy thêm. M�
 
 Cứ 5 giây mạch gửi `/api/telemetry`, mỗi 15 giây gửi `/api/controllers/register` tới kiosk.
 
+## Đổi Wi-Fi không cần cáp (2026-12-02 11:15)
+
+- Controller lưu tối đa 5 Wi-Fi, mỗi mạng có địa chỉ Kiosk riêng. Khi bật nguồn, nó quét và nối vào mạng đã lưu có sóng mạnh nhất.
+- Không nối được mạng nào thì phát Wi-Fi mở `RailCam-XXXX`. Máy tính hoặc điện thoại nối vào sẽ tự hiện trang cấu hình (nếu không, mở http://192.168.4.1). Chọn mạng, nhập mật khẩu và địa chỉ Kiosk (xem IPv4 của laptop bằng `ipconfig`), bấm Lưu; controller khởi động lại và nối.
+- Trang cấu hình không có lệnh điều khiển chuyển động. Không ai nối vào sau 180 giây thì controller khởi động lại và thử lại các mạng đã lưu. Mất Wi-Fi lâu cũng tự khởi động lại.
+- Chưa hỗ trợ Wi-Fi có trang đăng nhập (khách sạn, quán cà phê).
+- Phần logic được thử trên máy tính; phần Wi-Fi/DNS/HTTP chưa thử trên mạch thật.
+
 ## Bài thử trên máy tính
 
 ```text
 gcc -Wall -Imain test/test_rail_motion.c main/rail_motion.c -lm -o rail_test && ./rail_test
 gcc -Wall -Imain test/test_rail_tmc.c main/rail_tmc_frame.c -o tmc_test && ./tmc_test
 gcc -Wall -DJSON_FIELD_TEST main/json_field.c -o json_test && ./json_test
+gcc -Wall -Imain test/test_rail_wifi.c main/rail_wifi_core.c -o wifi_test && ./wifi_test
 ```
 
 ## Chỉnh tay và phát hiện kẹt (2026-11-30 22:50)

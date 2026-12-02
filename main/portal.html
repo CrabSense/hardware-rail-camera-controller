@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CrabSense - Cấu hình Wi-Fi</title>
+<!-- 2026-12-02 11:09 (+07): trang cấu hình Wi-Fi của controller, màu theo web CrabSense (nền tối, xanh neon). -->
+<style>
+:root{--bg:#050806;--card:#0d1510;--card2:#111c15;--line:#24382a;--accent:#77ff00;--accent2:#48e600;--text:#f4f7f4;--muted:#8c9a90;--bad:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{border-bottom:1px solid var(--line);background:var(--card);padding:14px 16px}
+.bar{max-width:520px;margin:0 auto;display:flex;align-items:center;gap:10px}
+.logo{width:28px;height:28px;border-radius:8px;background:var(--accent);color:var(--bg);display:grid;place-items:center;font-weight:800}
+.bar b{font-size:16px}.bar small{display:block;color:var(--muted);font-size:12px;line-height:1.2}
+main{max-width:520px;margin:0 auto;padding:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+h2{margin:0 0 10px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);display:flex;justify-content:space-between;align-items:center}
+.row{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card2);margin-bottom:8px;cursor:pointer;min-width:0}
+.row:hover{border-color:var(--accent)}
+.row span.n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tag{font-size:12px;color:var(--muted)}.ok{color:var(--accent)}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+input:focus{outline:none;border-color:var(--accent)}
+button{font:inherit;border:1px solid var(--line);background:var(--card2);color:var(--text);border-radius:8px;padding:8px 12px;cursor:pointer}
+button.go{width:100%;margin-top:14px;padding:12px;background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:700}
+button.go:hover{background:var(--accent2)}button:disabled{opacity:.5}
+button.x{padding:4px 10px;color:var(--bad);font-size:13px}
+.hint{font-size:12px;color:var(--muted);margin-top:6px}
+#msg{margin-top:12px;font-size:14px;min-height:20px}.err{color:var(--bad)}
+.empty{color:var(--muted);font-size:14px}
+</style>
+</head>
+<body>
+<header><div class="bar"><div class="logo">C</div><div><b>CrabSense</b><small id="dev">Cấu hình Wi-Fi cho controller</small></div></div></header>
+<main>
+<section id="savedBox" hidden>
+<h2>Mạng đã lưu</h2>
+<div id="saved"></div>
+<div class="hint">Controller tự nối vào mạng đã lưu có sóng mạnh nhất.</div>
+</section>
+<section>
+<h2>Mạng xung quanh <button id="scan" type="button">Quét lại</button></h2>
+<div id="list"><div class="empty">Đang quét...</div></div>
+</section>
+<section>
+<h2>Thêm mạng</h2>
+<form id="f" autocomplete="off">
+<label for="ssid">Tên Wi-Fi</label>
+<input id="ssid" maxlength="32" required>
+<label for="pass">Mật khẩu (để trống nếu mạng mở)</label>
+<input id="pass" type="password" maxlength="64" autocomplete="new-password">
+<label for="kiosk">Địa chỉ Kiosk trên mạng này</label>
+<input id="kiosk" inputmode="url" placeholder="http://192.168.1.10:8090" maxlength="79">
+<div class="hint">Xem địa chỉ IPv4 của laptop bằng lệnh ipconfig khi laptop đã vào mạng này. Để trống thì dùng địa chỉ đã lưu.</div>
+<button class="go" id="save" type="submit">Lưu và kết nối</button>
+<div id="msg"></div>
+</form>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function say(text, bad) { const m = $("msg"); m.textContent = text; m.className = bad ? "err" : "ok"; }
+function level(r) { return r >= -60 ? "Mạnh" : r >= -75 ? "Vừa" : "Yếu"; }
+async function call(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
+  return r.json();
+}
+function show(d) {
+  if (d.device) $("dev").textContent = "Controller " + d.device;
+  const saved = $("saved"); saved.textContent = "";
+  $("savedBox").hidden = !d.saved.length;
+  for (const n of d.saved) {
+    const row = document.createElement("div"); row.className = "row";
+    const name = document.createElement("span"); name.className = "n"; name.textContent = n.ssid;
+    const del = document.createElement("button"); del.type = "button"; del.className = "x"; del.textContent = "Xóa";
+    del.onclick = async e => { e.stopPropagation(); show(await call("/api/wifi/delete", { ssid: n.ssid })); };
+    row.onclick = () => { $("ssid").value = n.ssid; $("kiosk").value = n.kiosk || ""; $("pass").focus(); };
+    row.append(name, del); saved.append(row);
+  }
+  const list = $("list"); list.textContent = "";
+  if (!d.scan.length) { const e = document.createElement("div"); e.className = "empty"; e.textContent = "Không thấy mạng nào. Bấm Quét lại."; list.append(e); }
+  for (const n of d.scan) {
+    const row = document.createElement("div"); row.className = "row";
+    const name = document.createElement("span"); name.className = "n"; name.textContent = n.ssid;
+    const tag = document.createElement("span"); tag.className = "tag";
+    tag.textContent = (n.saved ? "Đã lưu · " : "") + (n.secure ? "Có mật khẩu" : "Mở") + " · " + level(n.rssi);
+    row.onclick = () => { $("ssid").value = n.ssid; $("pass").focus(); };
+    row.append(name, tag); list.append(row);
+  }
+}
+async function rescan() {
+  $("scan").disabled = true; $("list").textContent = "Đang quét...";
+  try { show(await call("/api/rescan", {})); } catch (e) { say("Mất kết nối với controller. Hãy nối lại Wi-Fi của nó.", true); }
+  $("scan").disabled = false;
+}
+$("scan").onclick = rescan;
+$("f").onsubmit = async e => {
+  e.preventDefault();
+  const body = { ssid: $("ssid").value.trim(), password: $("pass").value, kioskUrl: $("kiosk").value.trim() };
+  if (body.password && body.password.length < 8) return say("Mật khẩu Wi-Fi phải từ 8 ký tự.", true);
+  if (body.kioskUrl && !/^https?:\/\/\S+$/.test(body.kioskUrl)) return say("Địa chỉ Kiosk phải bắt đầu bằng http://", true);
+  $("save").disabled = true; say("Đang lưu...");
+  try {
+    const r = await call("/api/wifi", body);
+    if (r.success) say("Đã lưu. Controller đang khởi động lại và nối vào mạng mới. Bạn có thể đóng trang này.");
+    else { say(r.message || "Không lưu được.", true); $("save").disabled = false; }
+  } catch (err) { say("Đã lưu. Controller đang khởi động lại. Bạn có thể đóng trang này."); }
+};
+call("/api/wifi").then(show).catch(() => say("Không đọc được danh sách. Tải lại trang.", true));
+</script>
+</body>
+</html>
