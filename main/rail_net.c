@@ -627,7 +627,8 @@ void rail_net_start(void)
     uint8_t mac[6];
     wifi_init_config_t wifi_init = WIFI_INIT_CONFIG_DEFAULT();
 
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    // 2026-12-02 15:55 (+07): lấy từ máy bạn đã sửa trên mạch: ESP32-P4 dùng Wi-Fi qua C6 nên đọc MAC gốc (ESP_MAC_BASE) mới ổn định.
+    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_BASE));
     snprintf(mac_text, sizeof(mac_text), "%02X:%02X:%02X:%02X:%02X:%02X",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     snprintf(device_code, sizeof(device_code), "RailCam-%02X%02X", mac[4], mac[5]);
