@@ -117,7 +117,7 @@ Cứ 5 giây mạch gửi `/api/telemetry`, mỗi 15 giây gửi `/api/controlle
 
 ## Lưu nhiều Wi-Fi (2026-12-02 15:55)
 
-- Ghi sẵn Wi-Fi trong code: chép `main/rail_wifi_defaults.example.h` thành `main/rail_wifi_defaults.h` (file này bị git bỏ qua), điền tối đa 5 dòng `{ "TênWifi", "matkhau", "http://IP-Kiosk:5000" }`, build và nạp. Mỗi lần bật nguồn mạch thêm các mạng này vào danh sách; nạp lại code là cập nhật mật khẩu và Kiosk.
+- Ghi sẵn Wi-Fi trong code: chép `main/rail_wifi_defaults.example.h` thành `main/rail_wifi_defaults.h` (file này bị git bỏ qua), điền tối đa 5 dòng `{ "TênWifi", "matkhau", "http://IP-Kiosk:8090" }`, build và nạp. Mỗi lần bật nguồn mạch thêm các mạng này vào danh sách; nạp lại code là cập nhật mật khẩu và Kiosk.
 - Vẫn thêm được mạng bằng lệnh qua cáp `wifi TEN|MATKHAU`; `kiosk URL` đặt địa chỉ Kiosk. Tổng tối đa 5 mạng, đầy thì bỏ mạng cũ nhất.
 - Bật nguồn, mạch quét và nối vào mạng có sóng mạnh nhất trong danh sách; không được thì thử mạng khác. Chưa vào được thì cứ 30 giây quét và thử lại. Mất Wi-Fi lâu (25 lần liên tiếp) thì tự khởi động lại.
 - Không có trang cấu hình qua Wi-Fi. Chưa hỗ trợ Wi-Fi có trang đăng nhập.
