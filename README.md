@@ -115,14 +115,13 @@ Lệnh trùng `id` với lệnh vừa nhận không làm khung chạy thêm. M�
 
 Cứ 5 giây mạch gửi `/api/telemetry`, mỗi 15 giây gửi `/api/controllers/register` tới kiosk.
 
-## Lưu nhiều Wi-Fi (2026-12-02 15:50)
+## Lưu nhiều Wi-Fi (2026-12-02 15:55)
 
-- Lưu tối đa 5 Wi-Fi bằng lệnh qua cáp: `wifi TEN|MATKHAU` (gõ lại cho từng mạng, rồi bấm reset). Lệnh `kiosk URL` đặt địa chỉ Kiosk.
-- Khi bật nguồn, mạch quét và nối vào mạng đã lưu có sóng mạnh nhất; không được thì thử mạng khác. Chưa vào được mạng nào thì cứ 30 giây quét và thử lại, không cần reset.
-- Mất Wi-Fi lâu (25 lần liên tiếp) thì mạch tự khởi động lại để thử các mạng đã lưu.
-- Đã bỏ trang cấu hình Wi-Fi qua mạng `RailCam-XXXX` (Windows không nối được).
-- Chưa hỗ trợ Wi-Fi có trang đăng nhập (khách sạn, quán cà phê).
-- Phần logic danh sách Wi-Fi được thử trên máy tính; phần nối mạng chưa thử trên mạch thật.
+- Ghi sẵn Wi-Fi trong code: chép `main/rail_wifi_defaults.example.h` thành `main/rail_wifi_defaults.h` (file này bị git bỏ qua), điền tối đa 5 dòng `{ "TênWifi", "matkhau", "http://IP-Kiosk:5000" }`, build và nạp. Mỗi lần bật nguồn mạch thêm các mạng này vào danh sách; nạp lại code là cập nhật mật khẩu và Kiosk.
+- Vẫn thêm được mạng bằng lệnh qua cáp `wifi TEN|MATKHAU`; `kiosk URL` đặt địa chỉ Kiosk. Tổng tối đa 5 mạng, đầy thì bỏ mạng cũ nhất.
+- Bật nguồn, mạch quét và nối vào mạng có sóng mạnh nhất trong danh sách; không được thì thử mạng khác. Chưa vào được thì cứ 30 giây quét và thử lại. Mất Wi-Fi lâu (25 lần liên tiếp) thì tự khởi động lại.
+- Không có trang cấu hình qua Wi-Fi. Chưa hỗ trợ Wi-Fi có trang đăng nhập.
+- Phần danh sách Wi-Fi được thử trên máy tính; phần nối mạng chưa thử trên mạch thật.
 
 ## Bài thử trên máy tính
 

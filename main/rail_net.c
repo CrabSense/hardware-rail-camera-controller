@@ -22,6 +22,11 @@
 #include "rail_hw.h"
 #include "rail_motion.h"
 #include "rail_net.h"
+#if __has_include("rail_wifi_defaults.h")
+#include "rail_wifi_defaults.h"
+#else
+#include "rail_wifi_defaults.example.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -29,6 +34,16 @@
 #define RAIL_HARDWARE "JC-ESP32P4-M3"
 
 static const char *TAG = "rail_net";
+
+// 2026-12-02 15:55 (+07): danh sách Wi-Fi ghi sẵn; dòng cuối NULL để kết thúc.
+static const struct {
+    const char *ssid;
+    const char *pass;
+    const char *kiosk;
+} defaults[] = {
+    RAIL_WIFI_DEFAULTS
+    { NULL, NULL, NULL }
+};
 static char kiosk_url[80];
 static char active_ssid[WIFI_SSID_SIZE];
 static int lost_count;
@@ -63,7 +78,7 @@ static bool nvs_get(const char *key, char *out, size_t out_len)
 }
 
 // 2026-12-02 11:09 (+07): lưu tối đa 5 Wi-Fi (mỗi mạng có địa chỉ Kiosk riêng) thành một khối trong NVS.
-void rail_wifi_load(wifi_list_t *list)
+static void load_stored(wifi_list_t *list)
 {
     nvs_handle_t handle;
     size_t len = sizeof(*list);
@@ -86,6 +101,16 @@ void rail_wifi_load(wifi_list_t *list)
         nvs_get("pass", pass, sizeof(pass));
         nvs_get("kiosk", kiosk, sizeof(kiosk));
         wifi_list_add(list, ssid, pass, kiosk);
+    }
+}
+
+// 2026-12-02 15:55 (+07): Wi-Fi ghi sẵn trong code (rail_wifi_defaults.h) luôn được thêm vào danh sách mỗi lần bật nguồn,
+// nạp lại code là cập nhật mật khẩu/Kiosk. Mạng thêm bằng lệnh `wifi` vẫn giữ, tối đa 5 mạng.
+void rail_wifi_load(wifi_list_t *list)
+{
+    load_stored(list);
+    for (int i = 0; defaults[i].ssid != NULL; i++) {
+        wifi_list_add(list, defaults[i].ssid, defaults[i].pass, defaults[i].kiosk);
     }
 }
 
