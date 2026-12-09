@@ -50,7 +50,7 @@ static const char *HELP =
 
 static void print_status(void)
 {
-    char net[160];
+    char net[256];
     rail_config_t c;
     rail_status_t s;
 

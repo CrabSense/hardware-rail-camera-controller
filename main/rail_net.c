@@ -156,8 +156,16 @@ void rail_save_kiosk(const char *url)
 
 void rail_net_describe(char *out, size_t out_len)
 {
-    snprintf(out, out_len, "%s ip %s kiosk %s", device_code,
-             ip_text[0] ? ip_text : "chua co", kiosk_url[0] ? kiosk_url : "chua dat");
+    static const char hex[] = "0123456789abcdef";
+    char ssid_hex[WIFI_SSID_SIZE * 2] = {0};
+    for (size_t i = 0; i < sizeof(active_ssid) - 1 && active_ssid[i]; i++) {
+        unsigned char byte = (unsigned char)active_ssid[i];
+        ssid_hex[i * 2] = hex[byte >> 4];
+        ssid_hex[i * 2 + 1] = hex[byte & 15];
+    }
+    snprintf(out, out_len, "%s ip %s kiosk %s\nssid_hex %s", device_code,
+             ip_text[0] ? ip_text : "chua co", kiosk_url[0] ? kiosk_url : "chua dat",
+             ssid_hex[0] ? ssid_hex : "-");
 }
 
 static bool read_body(httpd_req_t *req, char *body, size_t cap);
