@@ -9,6 +9,7 @@
 void rail_net_start(void);
 /* 2026-12-02 11:09 (+07): thêm một Wi-Fi vào danh sách đã lưu (tối đa 5), không xóa mạng cũ. */
 void rail_save_wifi(const char *ssid, const char *password);
+bool rail_save_hotspot(const char *ssid, const char *password, const char *kiosk);
 void rail_wifi_load(wifi_list_t *list);
 void rail_wifi_store(const wifi_list_t *list);
 void rail_save_kiosk(const char *url);

@@ -84,7 +84,7 @@ void wifi_list_fix(wifi_list_t *list)
 }
 
 int wifi_list_order(const wifi_list_t *list, const char (*seen_ssid)[WIFI_SSID_SIZE], const int8_t *seen_rssi,
-                    int seen, int order[WIFI_MAX])
+                    int seen, const char *preferred, int order[WIFI_MAX])
 {
     int best[WIFI_MAX];
     int count = 0;
@@ -101,7 +101,10 @@ int wifi_list_order(const wifi_list_t *list, const char (*seen_ssid)[WIFI_SSID_S
         if (!visible) {
             continue;
         }
-        /* Chèn theo sóng giảm dần; cùng sóng thì mạng mới lưu hơn đứng trước. */
+        if (preferred && strcmp(list->net[i].ssid, preferred) == 0) {
+            strongest = INT8_MAX + 1;
+        }
+        /* Ưu tiên hotspot đã chọn, rồi đến độ mạnh của sóng. */
         int at = count;
         while (at > 0 && best[at - 1] <= strongest) {
             at--;

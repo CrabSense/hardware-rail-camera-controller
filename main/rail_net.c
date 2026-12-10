@@ -114,16 +114,26 @@ void rail_wifi_load(wifi_list_t *list)
     }
 }
 
-void rail_wifi_store(const wifi_list_t *list)
+static bool store_wifi(const wifi_list_t *list, const char *preferred)
 {
     nvs_handle_t handle;
-
     if (nvs_open("rail", NVS_READWRITE, &handle) != ESP_OK) {
-        return;
+        return false;
     }
-    nvs_set_blob(handle, "nets", list, sizeof(*list));
-    nvs_commit(handle);
+    esp_err_t err = nvs_set_blob(handle, "nets", list, sizeof(*list));
+    if (err == ESP_OK && preferred) {
+        err = nvs_set_str(handle, "wifi_preferred", preferred);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
     nvs_close(handle);
+    return err == ESP_OK;
+}
+
+void rail_wifi_store(const wifi_list_t *list)
+{
+    store_wifi(list, NULL);
 }
 
 void rail_save_wifi(const char *ssid, const char *password)
@@ -132,7 +142,15 @@ void rail_save_wifi(const char *ssid, const char *password)
 
     rail_wifi_load(&list);
     wifi_list_add(&list, ssid, password, "");
-    rail_wifi_store(&list);
+    store_wifi(&list, "");
+}
+
+bool rail_save_hotspot(const char *ssid, const char *password, const char *kiosk)
+{
+    static wifi_list_t list;
+    rail_wifi_load(&list);
+    wifi_list_add(&list, ssid, password, kiosk);
+    return store_wifi(&list, ssid);
 }
 
 /* Địa chỉ Kiosk gắn với mạng đang dùng; chưa vào mạng nào thì lưu làm địa chỉ chung. */
@@ -586,13 +604,15 @@ static bool connect_known(const wifi_list_t *list)
     bool secure[20];
     int order[WIFI_MAX];
     int seen = rail_wifi_scan(seen_ssid, rssi, secure, 20);
-    int count = wifi_list_order(list, (const char (*)[WIFI_SSID_SIZE])seen_ssid, rssi, seen, order);
+    char preferred[WIFI_SSID_SIZE];
+    nvs_get("wifi_preferred", preferred, sizeof(preferred));
+    int count = wifi_list_order(list, (const char (*)[WIFI_SSID_SIZE])seen_ssid, rssi, seen, preferred, order);
 
     for (int k = 0; k < count; k++) {
         const wifi_net_t *net = &list->net[order[k]];
         wifi_config_t wifi = {0};
 
-        strncpy((char *)wifi.sta.ssid, net->ssid, sizeof(wifi.sta.ssid) - 1);
+        memcpy(wifi.sta.ssid, net->ssid, strlen(net->ssid));
         strncpy((char *)wifi.sta.password, net->pass, sizeof(wifi.sta.password) - 1);
         wifi.sta.threshold.authmode = WIFI_AUTH_OPEN;
         esp_wifi_disconnect();

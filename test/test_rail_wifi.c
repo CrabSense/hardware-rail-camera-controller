@@ -59,9 +59,13 @@ int main(void)
     wifi_list_add(&known, "Truong", "", "");
     char seen[4][WIFI_SSID_SIZE] = { "Khac", "Quan", "Nha", "Quan" };
     int8_t rssi[4] = { -30, -70, -60, -50 };
-    assert(wifi_list_order(&known, seen, rssi, 4, order) == 2);
+    assert(wifi_list_order(&known, seen, rssi, 4, NULL, order) == 2);
     assert(order[0] == 1 && order[1] == 0);
-    assert(wifi_list_order(&known, seen, rssi, 0, order) == 0);
+    assert(wifi_list_order(&known, seen, rssi, 4, "Nha", order) == 2);
+    assert(order[0] == 0 && order[1] == 1);
+    assert(wifi_list_order(&known, seen, rssi, 4, "Truong", order) == 2);
+    assert(order[0] == 1 && order[1] == 0);
+    assert(wifi_list_order(&known, seen, rssi, 0, NULL, order) == 0);
 
     /* kiểm tra dữ liệu nhập */
     assert(wifi_kiosk_ok("") && wifi_kiosk_ok("http://192.168.1.5:8090") && wifi_kiosk_ok("https://a.b"));

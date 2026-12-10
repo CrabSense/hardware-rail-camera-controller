@@ -35,7 +35,7 @@ int wifi_list_find(const wifi_list_t *list, const char *ssid);
 
 /* Chỉ số các mạng đã lưu đang có sóng, mạnh nhất trước. Trả về số mạng. */
 int wifi_list_order(const wifi_list_t *list, const char (*seen_ssid)[WIFI_SSID_SIZE], const int8_t *seen_rssi,
-                    int seen, int order[WIFI_MAX]);
+                    int seen, const char *preferred, int order[WIFI_MAX]);
 
 /* Địa chỉ Kiosk hợp lệ: rỗng, hoặc http(s)://... không dấu cách. */
 bool wifi_kiosk_ok(const char *url);
