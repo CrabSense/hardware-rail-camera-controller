@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -18,6 +19,8 @@
 #include "rail_tmc.h"
 
 #define WORDS 6
+#define HOTSPOT_COMMAND "wifi-hotspot "
+#define HOTSPOT_PREFIX_LEN (sizeof(HOTSPOT_COMMAND) - 1)
 
 static const char *HELP =
     "status                     xem trang thai va cau hinh\n"
@@ -46,6 +49,7 @@ static const char *HELP =
     "lamp 0|1                   tat, bat den\n"
     "capture                    chup thu mot anh\n"
     "wifi TEN|MATKHAU           luu mang, sau do bam reset\n"
+    "wifi-hotspot URL|TEN|MATKHAU  luu hotspot uu tien va khoi dong lai\n"
     "kiosk http://IP:8090       dia chi kiosk\n";
 
 static void print_status(void)
@@ -349,6 +353,40 @@ static void handle_line(char *line)
     int count = 0;
 
     /* Tên mạng và mật khẩu có thể chứa dấu cách nên xử lý riêng. */
+    if (strncmp(line, HOTSPOT_COMMAND, HOTSPOT_PREFIX_LEN) == 0) {
+        char *kiosk = line + HOTSPOT_PREFIX_LEN;
+        char *ssid = strchr(kiosk, '|');
+        if (!ssid) {
+            printf("hotspot-invalid\n");
+            return;
+        }
+        *ssid++ = 0;
+        char *pass = strchr(ssid, '|');
+        if (!pass) {
+            printf("hotspot-invalid\n");
+            return;
+        }
+        *pass++ = 0;
+        if (!kiosk[0] || !wifi_kiosk_ok(kiosk) || !ssid[0] || strlen(ssid) >= WIFI_SSID_SIZE || !wifi_pass_ok(pass)) {
+            printf("hotspot-invalid\n");
+            return;
+        }
+        rail_status_t status;
+        rail_motion_status(&status);
+        if (status.moving) {
+            printf("hotspot-busy\n");
+            return;
+        }
+        if (!rail_save_hotspot(ssid, pass, kiosk)) {
+            printf("hotspot-save-failed\n");
+            return;
+        }
+        printf("hotspot-saved\n");
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(150));
+        esp_restart();
+        return;
+    }
     if (strncmp(line, "wifi ", 5) == 0) {
         char *bar = strchr(line + 5, '|');
         if (bar == NULL || bar == line + 5) {
@@ -380,7 +418,7 @@ static void handle_line(char *line)
 /* Đọc từng ký tự để gõ trực tiếp trong cửa sổ theo dõi cũng không bị đứt dòng. */
 static void command_task(void *arg)
 {
-    char line[112];
+    char line[HOTSPOT_PREFIX_LEN + WIFI_KIOSK_SIZE + WIFI_SSID_SIZE + WIFI_PASS_SIZE + 2];
     size_t length = 0;
     (void)arg;
 
@@ -406,7 +444,9 @@ static void command_task(void *arg)
             }
         } else if ((unsigned char)c >= 32 && length < sizeof(line) - 1) {
             line[length++] = (char)c;
-            putchar(c);
+            if (length <= HOTSPOT_PREFIX_LEN || memcmp(line, HOTSPOT_COMMAND, HOTSPOT_PREFIX_LEN) != 0) {
+                putchar(c);
+            }
         }
         fflush(stdout);
     }
