@@ -50,6 +50,10 @@ unsigned rail_hal_stalls(void) { unsigned hit = stalls; stalls = 0; return hit; 
 bool rail_hal_drivers_ready(void) { return drivers_ok; }
 static int fake_load = -1;
 int rail_hal_load(int motor_index) { (void)motor_index; return fake_load; }
+static bool fake_limits_enabled;
+static unsigned fake_limit_open;
+bool rail_hal_limits_enabled(void) { return fake_limits_enabled; }
+unsigned rail_hal_limit_state(void) { return fake_limit_open; }
 
 /* Chạy mô phỏng tối đa seconds giây, dừng sớm khi mọi trục đã đứng. */
 /* 2026-12-01 10:29 (+07): độ lệch khỏi đường thẳng lớn nhất (tính bằng bước) đo sau mỗi nhịp. */
@@ -130,6 +134,8 @@ static void fresh(void)
     rail_config_t c;
     memset(&hw, 0, sizeof(hw));
     memset(axis_running, 0, sizeof(axis_running));
+    fake_limits_enabled = false;
+    fake_limit_open = 0;
     rail_motion_defaults(&c);
     rail_motion_init(&c);
 }
@@ -563,6 +569,27 @@ int main(void)
         rail_motion_stop(NULL);
         run(10);
     }
+
+    /* NC hở chặn lệnh mới; khi chạm trong lúc phát xung thì khóa gốc và giữ lỗi tới khi xử lý tại mạch. */
+    fresh();
+    fake_limits_enabled = true;
+    fake_limit_open = 1;
+    same(rail_motion_set_zero(), "limit_switch");
+    fake_limit_open = 0;
+    same(rail_motion_set_zero(), NULL);
+    same(rail_motion_move("hard-limit", 200, 0, 50, 500, 500), NULL);
+    fake_limit_open = 2;
+    rail_motion_limit_trip(fake_limit_open);
+    assert(rail_motion_limit_latched());
+    axis_running[RAIL_X] = 0;
+    rail_motion_finished(RAIL_X);
+    same(status().result, "error");
+    same(status().error, "limit_right");
+    assert(!status().homed && hw.enabled);
+    same(rail_motion_jog("after-trip", RAIL_X, -1, 0, 0, 0), "limit_switch");
+    fake_limit_open = 0;
+    same(rail_motion_clear_limit(), NULL);
+    assert(!rail_motion_limit_latched());
 
     puts("rail motion OK");
     return 0;

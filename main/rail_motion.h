@@ -56,6 +56,11 @@ typedef struct {
     char error[16];
     bool motor_on[RAIL_MOTORS];
     char corners[RAIL_CORNERS_SIZE];
+    bool limits_enabled;
+    unsigned limit_open;         /* bit 0 trái, 1 phải, 2 dưới, 3 trên; NC hở = 1 */
+    int calibration_phase;       /* 0 rảnh; 1..14 đang dò gốc/đo hành trình */
+    float max_x;
+    float max_z;
 } rail_status_t;
 
 void rail_motion_defaults(rail_config_t *config);
@@ -85,6 +90,12 @@ const char *rail_motion_manual(bool on);
 void rail_motion_set_stall(bool on, int min_hz);
 /* why = NULL: dừng theo lệnh. Ngược lại lượt chạy kết thúc với lỗi why. */
 void rail_motion_stop(const char *why);
+/* Gọi từ ISR phát xung trước cạnh STEP lên khi công tắc NC mở. */
+void rail_motion_limit_trip(unsigned open_mask);
+bool rail_motion_limit_latched(void);
+/* Trả true khi timer phải dừng trước cạnh STEP tiếp theo. */
+bool rail_motion_limit_sample(unsigned open_mask);
+const char *rail_motion_clear_limit(void);
 
 /* Chạy thử một động cơ (1..3): direction 1, -1 hoặc 0 để dừng. Chạy thử làm mất gốc. */
 const char *rail_motion_motor(int motor, int direction);
@@ -122,3 +133,6 @@ unsigned rail_hal_stalls(void);
 bool rail_hal_drivers_ready(void);
 /* SG_RESULT 0..1023 (càng thấp càng nặng), -1 khi chưa khai UART hoặc không đọc được. */
 int rail_hal_load(int motor_index);
+void rail_hal_save_calibration(void);
+bool rail_hal_limits_enabled(void);
+unsigned rail_hal_limit_state(void);

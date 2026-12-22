@@ -7,8 +7,10 @@
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
 #define RAIL_ISR IRAM_ATTR
+#define RAIL_DATA DRAM_ATTR
 #else
 #define RAIL_ISR
+#define RAIL_DATA
 #endif
 
 #define ENDLESS INT32_MAX
@@ -61,6 +63,27 @@ static volatile bool stopping;
 static int32_t pulse_done[RAIL_AXES];
 static float pulse_quiet[RAIL_AXES];
 static float noload_quiet;
+static volatile unsigned limit_latch;
+typedef enum {
+    CAL_IDLE, CAL_BOTTOM, CAL_BOTTOM_BACK, CAL_BOTTOM_LATCH, CAL_BOTTOM_CLEAR,
+    CAL_LEFT, CAL_LEFT_BACK, CAL_LEFT_LATCH, CAL_LEFT_CLEAR,
+    CAL_TOP, CAL_TOP_BACK, CAL_RETURN_Z, CAL_RIGHT, CAL_RIGHT_BACK, CAL_RETURN_X
+} calibration_phase_t;
+static volatile calibration_phase_t cal_phase;
+static volatile bool cal_hit;
+static volatile unsigned cal_expected;
+static volatile unsigned cal_allowed;
+static float measured_x, measured_z;
+static bool save_calibration;
+#define CAL_CLEAR_MM 5.0f
+#define CAL_MARGIN_MM 5.0f
+static const char RAIL_DATA limit_left[] = "limit_left";
+static const char RAIL_DATA limit_right[] = "limit_right";
+static const char RAIL_DATA limit_bottom[] = "limit_bottom";
+static const char RAIL_DATA limit_top[] = "limit_top";
+static const char *const RAIL_DATA limit_names[4] = {
+    limit_left, limit_right, limit_bottom, limit_top
+};
 
 static int axis_of(int motor_index)
 {
@@ -155,6 +178,12 @@ void rail_motion_init(const rail_config_t *config)
     stopping = false;
     stop_reason = NULL;
     last_id[0] = 0;
+    limit_latch = 0;
+    cal_phase = CAL_IDLE;
+    cal_hit = false;
+    cal_expected = cal_allowed = 0;
+    measured_x = measured_z = 0;
+    save_calibration = false;
     result[0] = 0;
     error[0] = 0;
     // 2026-12-01 21:56 (+07): vừa khởi động thì chưa có góc nào.
@@ -174,7 +203,7 @@ const char *rail_motion_set_config(const rail_config_t *config)
 {
     const char *answer = NULL;
     rail_hal_lock();
-    if (any_running()) {
+    if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
     } else {
         rail_config_t next = *config;
@@ -232,6 +261,38 @@ static void start_axis(int axis, int32_t steps, int sign, unsigned mask, float t
     start_timer(axis);
 }
 
+/* Các pha tự dò chỉ dùng một trục mỗi lần; max cấu hình là giới hạn tìm công tắc. */
+static void cal_start(calibration_phase_t phase, int axis, int sign, float mm, float speed,
+                      unsigned expected, unsigned allowed)
+{
+    int32_t steps = (int32_t)lroundf(mm * cfg.spm[axis]);
+    cal_phase = phase;
+    cal_hit = false;
+    cal_expected = expected;
+    cal_allowed = allowed;
+    result[0] = 0;
+    error[0] = 0;
+    start_axis(axis, steps > 0 ? steps : 1, sign, motors_of(axis), top_hz_for(axis, speed));
+}
+
+static void cal_seek(calibration_phase_t phase, int axis, int sign, unsigned expected, float speed)
+{
+    cal_start(phase, axis, sign, cfg.max_mm[axis] + 10.0f, speed, expected, 0);
+}
+
+static void cal_target(calibration_phase_t phase, int axis, int32_t target)
+{
+    int32_t delta = target - axes[axis].position;
+    if (delta == 0) {
+        cal_phase = phase;
+        cal_hit = false;
+        cal_expected = cal_allowed = 0;
+        return;
+    }
+    cal_start(phase, axis, delta > 0 ? 1 : -1,
+              fabsf((float)delta) / cfg.spm[axis], 10.0f, 0, 0);
+}
+
 // 2026-12-01 10:29 (+07): chạy cả hai trục theo đường thẳng. Tốc độ và gia tốc của trục dẫn được hạ
 // vừa đủ để trục theo không vượt tốc độ, gia tốc của chính nó.
 static void start_line(const int32_t delta[RAIL_AXES], float speed)
@@ -261,6 +322,7 @@ static void start_line(const int32_t delta[RAIL_AXES], float speed)
 static void request_stop(const char *why)
 {
     homed = false;
+    cal_phase = CAL_IDLE;
     stopping = true;
     stop_reason = why;
     for (int axis = 0; axis < RAIL_AXES; axis++) {
@@ -325,6 +387,9 @@ static int32_t to_steps(int axis, float mm)
 
 static void note_limits(float max_x, float max_z)
 {
+    if (rail_hal_limits_enabled()) {
+        return; /* kích thước đo từ công tắc trên ESP, BE không được nới ra */
+    }
     if (max_x > 0 && max_x <= 10000) {
         cfg.max_mm[RAIL_X] = max_x;
     }
@@ -345,7 +410,8 @@ static float upper(int axis)
 
 static bool inside(int axis, float mm)
 {
-    return mm >= -0.01f && mm <= upper(axis) + 0.01f;
+    return mm >= (rail_hal_limits_enabled() ? CAL_CLEAR_MM - 0.01f : -0.01f)
+           && mm <= upper(axis) + 0.01f;
 }
 
 const char *rail_motion_move(const char *id, float x, float z, float speed, float max_x, float max_z)
@@ -356,15 +422,18 @@ const char *rail_motion_move(const char *id, float x, float z, float speed, floa
         /* đã nhận lệnh này */
     } else if (manual) {
         answer = "manual";
-    } else if (any_running()) {
+    } else if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
+    } else if (limit_latch || (rail_hal_limits_enabled() && rail_hal_limit_state())) {
+        answer = "limit_switch";
     } else if (!isfinite(x) || !isfinite(z)) {
         answer = "bad_request";
     } else if (!homed) {
         answer = "no_origin";
     } else {
         note_limits(max_x, max_z);
-        if (!inside(RAIL_X, x) || !inside(RAIL_Z, z)) {
+        if (!inside(RAIL_X, x) || !inside(RAIL_Z, z)
+            || (max_x > 0 && x > max_x) || (max_z > 0 && z > max_z)) {
             answer = "limit";
         } else {
             // 2026-12-01 20:01 (+07): x, z là tọa độ trên màn hình (dương là vào trong khung), controller đếm ngược
@@ -385,8 +454,20 @@ const char *rail_motion_home(const char *id, float speed)
         /* đã nhận lệnh này */
     } else if (manual) {
         answer = "manual";
-    } else if (any_running()) {
+    } else if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
+    } else if (limit_latch || (rail_hal_limits_enabled() && rail_hal_limit_state())) {
+        answer = "limit_switch";
+    } else if (rail_hal_limits_enabled()) {
+        if (!rail_hal_drivers_ready()) {
+            answer = "driver";
+        } else {
+            begin(id);
+            homed = false;
+            hold_ok = true;
+            set_enabled(true);
+            cal_seek(CAL_BOTTOM, RAIL_Z, 1, 4u, 12.0f);
+        }
     } else if (!homed) {
         answer = "no_origin";
     } else {
@@ -405,8 +486,10 @@ const char *rail_motion_jog(const char *id, int axis, float distance, float spee
         /* đã nhận lệnh này */
     } else if (manual) {
         answer = "manual";
-    } else if (any_running()) {
+    } else if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
+    } else if (limit_latch || (rail_hal_limits_enabled() && rail_hal_limit_state())) {
+        answer = "limit_switch";
     } else if ((axis != RAIL_X && axis != RAIL_Z) || !isfinite(distance) || distance == 0) {
         answer = "bad_request";
     } else {
@@ -414,7 +497,9 @@ const char *rail_motion_jog(const char *id, int axis, float distance, float spee
         float cap = axis == RAIL_X ? max_x : max_z;
         /* Không lấy jog_max trong NVS (bản cũ hay để 100 mm nên 4 hướng 255 mm đều limit).
          * Một lệnh tối đa 1 m. Đã gốc mà đích vượt khổ lệnh gửi thì từ chối. */
-        if (fabsf(distance) > 1000.01f || (homed && cap > 0 && now + distance > cap + 0.01f)) {
+        float next_ui = -(now + distance);
+        if (fabsf(distance) > 1000.01f || (homed && (!inside(axis, next_ui)
+            || (cap > 0 && next_ui > cap + 0.01f)))) {
             answer = "limit";
         } else {
             int32_t target[RAIL_AXES] = { axes[RAIL_X].position, axes[RAIL_Z].position };
@@ -430,8 +515,12 @@ const char *rail_motion_set_zero(void)
 {
     const char *answer = NULL;
     rail_hal_lock();
-    if (any_running()) {
+    if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
+    } else if (rail_hal_limits_enabled()) {
+        answer = "use_home";
+    } else if (limit_latch || (rail_hal_limits_enabled() && rail_hal_limit_state())) {
+        answer = "limit_switch";
     } else {
         axes[RAIL_X].position = 0;
         axes[RAIL_Z].position = 0;
@@ -450,7 +539,7 @@ const char *rail_motion_manual(bool on)
 {
     const char *answer = NULL;
     rail_hal_lock();
-    if (any_running()) {
+    if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
     } else {
         manual = on;
@@ -494,6 +583,7 @@ void rail_motion_forget_zero(void)
 {
     rail_hal_lock();
     homed = false;
+    cal_phase = CAL_IDLE;
     /* đang dừng vì lý do khác (ví dụ "wifi") thì giữ nguyên lý do đó */
     if (any_running() && !stopping) {
         stop_reason = NULL;
@@ -510,6 +600,12 @@ void rail_motion_forget_zero(void)
 void rail_motion_stop(const char *why)
 {
     rail_hal_lock();
+    bool calibration_waiting = cal_phase != CAL_IDLE && !any_running();
+    cal_phase = CAL_IDLE;
+    if (calibration_waiting) {
+        copy(result, sizeof(result), why ? "error" : "stopped");
+        copy(error, sizeof(error), why);
+    }
     if (any_running()) {
         stop_reason = why;
         stopping = true;
@@ -520,6 +616,64 @@ void rail_motion_stop(const char *why)
         }
     }
     rail_hal_unlock();
+}
+
+void RAIL_ISR rail_motion_limit_trip(unsigned open_mask)
+{
+    if (!open_mask || !any_running()) {
+        return;
+    }
+    __atomic_fetch_or(&limit_latch, open_mask, __ATOMIC_RELAXED);
+    homed = false;
+    cal_phase = CAL_IDLE;
+    stopping = true;
+    for (unsigned i = 0; i < 4; i++) {
+        if (open_mask & (1u << i)) {
+            stop_reason = limit_names[i];
+            break;
+        }
+    }
+}
+
+bool RAIL_ISR rail_motion_limit_latched(void)
+{
+    return __atomic_load_n(&limit_latch, __ATOMIC_RELAXED) != 0;
+}
+
+bool RAIL_ISR rail_motion_limit_sample(unsigned open_mask)
+{
+    if (!open_mask) return false;
+    if (cal_phase != CAL_IDLE) {
+        unsigned unexpected = open_mask & ~(cal_expected | cal_allowed);
+        if (unexpected) {
+            rail_motion_limit_trip(unexpected);
+            return true;
+        }
+        if (open_mask & cal_expected) {
+            cal_hit = true;
+            return true;
+        }
+        return false; /* công tắc của pha rút khỏi biên vẫn đang mở */
+    }
+    rail_motion_limit_trip(open_mask);
+    return true;
+}
+
+const char *rail_motion_clear_limit(void)
+{
+    const char *answer = NULL;
+    rail_hal_lock();
+    if (any_running()) {
+        answer = "busy";
+    } else if (rail_hal_limits_enabled() && rail_hal_limit_state()) {
+        answer = "limit_switch";
+    } else {
+        __atomic_store_n(&limit_latch, 0, __ATOMIC_RELAXED);
+        result[0] = 0;
+        error[0] = 0;
+    }
+    rail_hal_unlock();
+    return answer;
 }
 
 const char *rail_motion_motor(int motor, int direction)
@@ -556,9 +710,11 @@ const char *rail_motion_motor(int motor, int direction)
     } else if (cfg.safe_mm[RAIL_X] > 0 || cfg.safe_mm[RAIL_Z] > 0) {
         // 2026-11-30 17:10 (+07): chạy thử không có đích nên không chặn được theo vùng: đã khóa vùng thì từ chối.
         answer = "limit";
+    } else if (limit_latch || (rail_hal_limits_enabled() && rail_hal_limit_state())) {
+        answer = "limit_switch";
     } else if (manual) {
         answer = "manual";
-    } else if (rail_job) {
+    } else if (rail_job || cal_phase != CAL_IDLE) {
         answer = "busy";
     } else if (a->running) {
         /* thêm động cơ thứ hai của trục đứng: dùng chung nhịp xung */
@@ -597,7 +753,7 @@ void rail_motion_status(rail_status_t *status)
 {
     rail_hal_lock();
     memset(status, 0, sizeof(*status));
-    status->moving = any_running();
+    status->moving = any_running() || cal_phase != CAL_IDLE;
     status->homed = homed;
     status->manual = manual;
     status->x = axes[RAIL_X].position / cfg.spm[RAIL_X];
@@ -612,6 +768,11 @@ void rail_motion_status(rail_status_t *status)
         status->motor_on[i] = a->running && (a->mask & (1u << i));
     }
     copy(status->corners, sizeof(status->corners), corners);
+    status->limits_enabled = rail_hal_limits_enabled();
+    status->limit_open = rail_hal_limit_state();
+    status->calibration_phase = cal_phase;
+    status->max_x = cfg.max_mm[RAIL_X];
+    status->max_z = cfg.max_mm[RAIL_Z];
     rail_hal_unlock();
 }
 
@@ -659,6 +820,7 @@ static void settle_stopped(const char *why)
     stopping = true;
     stop_reason = why;
     homed = false;
+    cal_phase = CAL_IDLE;
     for (int axis = 0; axis < RAIL_AXES; axis++) {
         if (!axes[axis].running) {
             continue;
@@ -742,6 +904,86 @@ static void check_noload(float seconds)
 }
 #endif
 
+static void cal_advance(void)
+{
+    unsigned open = rail_hal_limit_state();
+    switch (cal_phase) {
+    case CAL_BOTTOM:
+        if (!cal_hit) break;
+        cal_start(CAL_BOTTOM_BACK, RAIL_Z, -1, CAL_CLEAR_MM, 10, 0, 4u);
+        return;
+    case CAL_BOTTOM_BACK:
+        if (open & 4u) break;
+        cal_start(CAL_BOTTOM_LATCH, RAIL_Z, 1, CAL_CLEAR_MM * 2, 3, 4u, 0);
+        return;
+    case CAL_BOTTOM_LATCH:
+        if (!cal_hit) break;
+        axes[RAIL_Z].position = 0;
+        cal_start(CAL_BOTTOM_CLEAR, RAIL_Z, -1, CAL_CLEAR_MM, 10, 0, 4u);
+        return;
+    case CAL_BOTTOM_CLEAR:
+        if (open & 4u) break;
+        cal_seek(CAL_LEFT, RAIL_X, 1, 1u, 12);
+        return;
+    case CAL_LEFT:
+        if (!cal_hit) break;
+        cal_start(CAL_LEFT_BACK, RAIL_X, -1, CAL_CLEAR_MM, 10, 0, 1u);
+        return;
+    case CAL_LEFT_BACK:
+        if (open & 1u) break;
+        cal_start(CAL_LEFT_LATCH, RAIL_X, 1, CAL_CLEAR_MM * 2, 3, 1u, 0);
+        return;
+    case CAL_LEFT_LATCH:
+        if (!cal_hit) break;
+        axes[RAIL_X].position = 0;
+        cal_start(CAL_LEFT_CLEAR, RAIL_X, -1, CAL_CLEAR_MM, 10, 0, 1u);
+        return;
+    case CAL_LEFT_CLEAR:
+        if (open & 1u) break;
+        cal_seek(CAL_TOP, RAIL_Z, -1, 8u, 12);
+        return;
+    case CAL_TOP:
+        if (!cal_hit) break;
+        measured_z = -axes[RAIL_Z].position / cfg.spm[RAIL_Z];
+        if (measured_z <= 2 * CAL_MARGIN_MM + 10) break;
+        cal_start(CAL_TOP_BACK, RAIL_Z, 1, CAL_CLEAR_MM, 10, 0, 8u);
+        return;
+    case CAL_TOP_BACK:
+        if (open & 8u) break;
+        cal_target(CAL_RETURN_Z, RAIL_Z, -(int32_t)lroundf(CAL_CLEAR_MM * cfg.spm[RAIL_Z]));
+        return;
+    case CAL_RETURN_Z:
+        cal_seek(CAL_RIGHT, RAIL_X, -1, 2u, 12);
+        return;
+    case CAL_RIGHT:
+        if (!cal_hit) break;
+        measured_x = -axes[RAIL_X].position / cfg.spm[RAIL_X];
+        if (measured_x <= 2 * CAL_MARGIN_MM + 10) break;
+        cal_start(CAL_RIGHT_BACK, RAIL_X, 1, CAL_CLEAR_MM, 10, 0, 2u);
+        return;
+    case CAL_RIGHT_BACK:
+        if (open & 2u) break;
+        cal_target(CAL_RETURN_X, RAIL_X, -(int32_t)lroundf(CAL_CLEAR_MM * cfg.spm[RAIL_X]));
+        return;
+    case CAL_RETURN_X:
+        cfg.max_mm[RAIL_X] = measured_x - CAL_MARGIN_MM;
+        cfg.max_mm[RAIL_Z] = measured_z - CAL_MARGIN_MM;
+        cal_phase = CAL_IDLE;
+        cal_expected = cal_allowed = 0;
+        homed = true;
+        copy(result, sizeof(result), "done");
+        save_calibration = true;
+        return;
+    case CAL_IDLE:
+        return;
+    }
+    settle_stopped((cal_phase == CAL_TOP || cal_phase == CAL_RIGHT) && cal_hit ? "size_invalid"
+                   : cal_phase == CAL_BOTTOM_BACK || cal_phase == CAL_BOTTOM_CLEAR
+                     || cal_phase == CAL_LEFT_BACK || cal_phase == CAL_LEFT_CLEAR
+                     || cal_phase == CAL_TOP_BACK || cal_phase == CAL_RIGHT_BACK
+                     ? "switch_open" : "home_timeout");
+}
+
 void rail_motion_tick(float seconds)
 {
     rail_hal_lock();
@@ -754,6 +996,9 @@ void rail_motion_tick(float seconds)
         check_noload(seconds);
     }
 #endif
+    if (cal_phase != CAL_IDLE && !any_running()) {
+        cal_advance();
+    }
     for (int axis = 0; axis < RAIL_AXES; axis++) {
         axis_t *a = &axes[axis];
         if (!a->running || follower(axis)) {
@@ -785,6 +1030,10 @@ void rail_motion_tick(float seconds)
         set_enabled(want);
     }
     rail_hal_unlock();
+    if (save_calibration) {
+        save_calibration = false;
+        rail_hal_save_calibration();
+    }
 }
 
 unsigned RAIL_ISR rail_motion_mask(int axis)

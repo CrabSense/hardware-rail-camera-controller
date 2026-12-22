@@ -22,6 +22,10 @@
 #define MOTOR_EN_GPIO 32
 #define TIMER_HZ      1000000
 #define TICK_US       5000
+#define LIMIT_LEFT_GPIO   33
+#define LIMIT_RIGHT_GPIO  45
+#define LIMIT_BOTTOM_GPIO 46
+#define LIMIT_TOP_GPIO    47
 
 static const char *TAG = "rail_hw";
 static const int step_gpio[RAIL_MOTORS] = { 1, 3, 5 };
@@ -39,6 +43,21 @@ static pulse_t pulses[RAIL_AXES];
 static SemaphoreHandle_t lock;
 static int lamp_gpio = -1;
 static bool lamp_on;
+static volatile bool limits_enabled;
+static const int limit_gpio[4] = { LIMIT_LEFT_GPIO, LIMIT_RIGHT_GPIO, LIMIT_BOTTOM_GPIO, LIMIT_TOP_GPIO };
+
+bool rail_hal_limits_enabled(void) { return limits_enabled; }
+
+unsigned IRAM_ATTR rail_hal_limit_state(void)
+{
+    unsigned open = 0;
+    for (int i = 0; i < 4; i++) {
+        if (gpio_get_level(limit_gpio[i])) {
+            open |= 1u << i;
+        }
+    }
+    return open;
+}
 
 static uint32_t half_period(uint32_t hz)
 {
@@ -60,6 +79,20 @@ static bool IRAM_ATTR step_isr(gptimer_handle_t timer, const gptimer_alarm_event
     int axis = (int)(intptr_t)arg;
     pulse_t *pulse = &pulses[axis];
     (void)event;
+
+    /* Dừng tại ESP trước cạnh STEP tiếp theo, không chờ HTTP/Kiosk/BE. */
+    if (rail_motion_limit_latched() || (limits_enabled && rail_motion_limit_sample(rail_hal_limit_state()))) {
+        for (int i = 0; i < RAIL_MOTORS; i++) {
+            if (pulse->high & (1u << i)) {
+                gpio_set_level(step_gpio[i], 0);
+            }
+        }
+        pulse->level = 0;
+        pulse->high = 0;
+        gptimer_stop(timer);
+        rail_motion_finished(axis);
+        return false;
+    }
 
     pulse->level ^= 1;
     if (pulse->level) {
@@ -86,6 +119,8 @@ static bool IRAM_ATTR step_isr(gptimer_handle_t timer, const gptimer_alarm_event
     }
     return false;
 }
+
+void rail_hal_save_calibration(void) { rail_hw_save(); }
 
 void rail_hal_lock(void)
 {
@@ -180,13 +215,15 @@ void rail_hw_save(void)
     }
     nvs_set_blob(handle, "motion", &config, sizeof(config));
     nvs_set_i32(handle, "lamp", lamp_gpio);
+    nvs_set_u8(handle, "limits", limits_enabled ? 1 : 0);
     nvs_commit(handle);
     nvs_close(handle);
 }
 
 static bool pin_taken(int pin)
 {
-    if (pin == MOTOR_EN_GPIO || pin == 7 || pin == 8 || (pin >= 14 && pin <= 19) || pin == 54) {
+    if (pin == MOTOR_EN_GPIO || pin == 7 || pin == 8 || (pin >= 14 && pin <= 19) || pin == 54
+        || pin == LIMIT_LEFT_GPIO || pin == LIMIT_RIGHT_GPIO || pin == LIMIT_BOTTOM_GPIO || pin == LIMIT_TOP_GPIO) {
         return true;
     }
     for (int i = 0; i < RAIL_MOTORS; i++) {
@@ -241,6 +278,23 @@ bool rail_lamp_is_on(void)
     return lamp_on;
 }
 
+bool rail_hw_set_limits_enabled(bool on)
+{
+    if (on) {
+        for (int i = 0; i < 4; i++) {
+            if (rail_tmc_uses_pin(limit_gpio[i]) || lamp_gpio == limit_gpio[i]) {
+                return false;
+            }
+        }
+        if (rail_hal_limit_state()) {
+            return false; /* dây hở hoặc đang chạm biên: không cho bật rồi chạy */
+        }
+    }
+    limits_enabled = on;
+    rail_hw_save();
+    return true;
+}
+
 /* Gọi sau nvs_flash_init. */
 void rail_hw_start(void)
 {
@@ -259,6 +313,15 @@ void rail_hw_start(void)
     int lamp;
 
     ESP_ERROR_CHECK(gpio_config(&io));
+    uint64_t limit_mask = 0;
+    for (int i = 0; i < 4; i++) {
+        limit_mask |= 1ULL << limit_gpio[i];
+    }
+    gpio_config_t limit_io = {
+        .pin_bit_mask = limit_mask, .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE, .pull_down_en = GPIO_PULLDOWN_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&limit_io));
     gpio_set_level(MOTOR_EN_GPIO, 1);
     for (int i = 0; i < RAIL_MOTORS; i++) {
         gpio_set_level(step_gpio[i], 0);
@@ -273,6 +336,16 @@ void rail_hw_start(void)
         ESP_ERROR_CHECK(gptimer_enable(pulses[axis].timer));
     }
     load_config(&config, &lamp);
+    nvs_handle_t limit_nvs;
+    uint8_t saved_limits = 0;
+    if (nvs_open("rail", NVS_READONLY, &limit_nvs) == ESP_OK) {
+        nvs_get_u8(limit_nvs, "limits", &saved_limits);
+        nvs_close(limit_nvs);
+    }
+    limits_enabled = saved_limits == 1;
+    if (limits_enabled && rail_hal_limit_state()) {
+        ESP_LOGW(TAG, "NC limit switch open at startup: motion is blocked");
+    }
     rail_motion_init(&config);
     rail_lamp_pin(lamp);
 

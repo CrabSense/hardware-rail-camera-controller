@@ -13,12 +13,19 @@ Mạch chỉ chạy động cơ và chụp ảnh. Lịch, quyền và dữ liệ
 | GPIO3 / GPIO4 | Động cơ 2 (đứng trái) STEP / DIR |
 | GPIO5 / GPIO20 | Động cơ 3 (đứng phải) STEP / DIR |
 | GPIO32 | EN chung, mức thấp là bật |
+| GPIO33 / GPIO45 | Công tắc NC biên trái / phải |
+| GPIO46 / GPIO47 | Công tắc NC biên dưới / trên |
 | 3V3, GND | VIO, GND của driver |
 | Cổng CSI | Camera OV5647 (điều khiển qua SCL GPIO8, SDA GPIO7) |
 | Tùy chọn | Đèn hồng ngoại qua mạch đóng cắt, chọn chân bằng lệnh `lamppin` |
 
 Nguồn động cơ (VM) cấp riêng, không lấy từ chân 3V3. Không nối đèn trực tiếp vào chân mạch.
 MS1, MS2 để thấp là 8 vi bước.
+
+Mỗi công tắc hành trình: COM nối GND chung, NC nối chân GPIO tương ứng. Chân GPIO dùng kéo lên 3,3 V;
+không đưa 5 V vào GPIO. Mạch hở do chạm công tắc hoặc đứt dây đều được xem là chạm biên.
+Kiểm tra sơ đồ đúng phiên bản board trước khi đấu GPIO45 vì một số board dùng chân này cho chức năng khác.
+Không dùng bốn chân trên cho đèn hoặc UART/DIAG của TMC2209.
 
 Nếu mạch camera dùng chân khác: `idf.py menuconfig` → `CrabSense rail camera`.
 
@@ -58,10 +65,15 @@ Gõ lệnh qua cổng USB nối UART (cổng cho `monitor`), 115200. Thoát `mon
 | `jogmax 100` | Đoạn tối đa mỗi lệnh khi chưa đặt gốc |
 | `zone 600 400`, `zone off` | Khóa hoặc mở vùng an toàn (từ gốc đến X, Z) |
 | `hold 1` | Giữ lực động cơ khi đứng yên và đã đặt gốc |
+| `limits on`, `limits off`, `limits reset` | Bật bảo vệ bốn công tắc NC; tắt; xóa lỗi sau khi cả bốn đã đóng lại |
 | `lamppin N`, `lamp 1` | Chân đèn, bật tắt đèn |
 | `capture` | Chụp thử |
 
-Cấu hình được lưu trên mạch. Gốc không được lưu.
+Cấu hình được lưu trên mạch. Gốc không được lưu. Bảo vệ công tắc mặc định **tắt** để bản
+firmware mới không khóa ray chưa lắp đủ bốn công tắc. Sau khi đấu đủ dây, kiểm tra `status`
+thấy cả bốn ở mức 0 rồi mới gõ `limits on`. Khi công tắc tác động trong lúc chạy, ESP ngừng
+phát xung trước nhịp tiếp theo, giữ lực động cơ, bỏ gốc và giữ lỗi biên. Kiểm tra nguyên nhân,
+đưa cụm ra khỏi biên bằng chế độ chỉnh tay, xác nhận cả bốn đã đóng rồi `limits reset`.
 
 ## Chiều và hiệu chỉnh (làm lần đầu)
 
@@ -76,15 +88,23 @@ Cấu hình được lưu trên mạch. Gốc không được lưu.
 
 <!-- 2026-11-30 17:04 (+07): mất Wi-Fi, mất mạng hoặc lỗi chuyển động thì bắt đặt lại gốc. -->
 
-Khung chưa có công tắc hành trình. Đưa cụm camera về vạch gốc (bằng `jog`, hoặc đẩy tay khi động cơ
+Đưa cụm camera về vạch gốc (bằng `jog`, hoặc đẩy tay khi động cơ
 đang thả) rồi gõ `setzero` hoặc bấm **Đặt gốc tại đây** trên web.
 
-Mạch tự bỏ gốc khi mất nguồn, bấm reset, **mất Wi-Fi**, chạy thử từng động cơ hoặc đổi chiều.
+Mạch tự bỏ gốc khi mất nguồn, bấm reset, mất Wi-Fi **lúc đang chạy**, chạy thử từng động cơ hoặc đổi chiều.
 Kiosk gửi `unzero` sau khi mất liên lạc với máy chủ hay mạch đủ lâu, hoặc sau lỗi chuyển động.
 Bỏ gốc thì động cơ được thả, khung không chạy theo tọa độ cho tới khi đặt gốc lại.
 
 Mạch **không biết** khi cụm bị đẩy lệch hoặc động cơ mất bước lúc điện và mạng vẫn bình thường.
 Gặp trường hợp đó phải bấm reset rồi đặt gốc lại.
+
+Bốn công tắc NC dừng xung ngay tại ESP và báo biên lên Web. Khi đã nối và xác minh đúng chiều,
+gõ `limits on` qua cáp USB. Nút **Tự tìm gốc và đo khung** trên Web lần lượt dò dưới,
+trái, trên và phải; mạch rút khỏi từng công tắc và lưu kích thước đo được. Nếu không chạm
+công tắc trong hành trình cấu hình (mặc định 500 mm mỗi trục), mạch dừng và báo `home_timeout`.
+Trước khi dùng với ray dài hơn, phải xác minh hành trình thật và cấu hình giới hạn tìm phù hợp;
+không tự tăng quãng dò theo suy đoán. Sau khi mất nguồn hoặc mất Wi-Fi lúc di chuyển, gốc bị xóa.
+Chỉ chạy lại lệnh tìm gốc sau khi đã kiểm tra trục và cả bốn công tắc; mạch không tự chạy khi vừa có điện.
 
 ## Vùng an toàn
 
@@ -105,13 +125,14 @@ Chưa lưu Wi-Fi thì mạch chỉ nhận lệnh qua cáp (xem `wifi TEN|MATKHAU
 | Đường dẫn | Nội dung |
 |---|---|
 | `GET /api/info` | Mã thiết bị, địa chỉ, phiên bản |
-| `GET /api/status` | `m1..m3` và `rail`: `state, homed, x, z, lastId, result, error, camera, lamp` |
+| `GET /api/status` | `m1..m3` và `rail`: `state, homed, x, z, lastId, result, error, camera, lamp, limitsEnabled, limitOpen, calibrationPhase, maxX, maxZ` |
 | `POST /api/command` | `move, home, jog, setzero, unzero, stop, lamp`; chạy thử: `fwd, rev, stop, hz` kèm `channel` |
 | `GET /api/capture` | Một ảnh JPEG 1280×960; lỗi camera trả 503 |
 
 Ví dụ: `{"command":"move","id":"a1","x":100,"z":50,"speed":30,"maxX":800,"maxZ":600}`.
 Trả lời `{"success":true}` hoặc `{"success":false,"error":"no_origin|limit|busy|bad_request"}`.
-Lệnh trùng `id` với lệnh vừa nhận không làm khung chạy thêm. Mất Wi-Fi thì khung dừng và bỏ gốc.
+Lệnh trùng `id` với lệnh vừa nhận không làm khung chạy thêm. Mất Wi-Fi lúc khung đang chạy thì
+khung dừng và bỏ gốc; mất Wi-Fi lúc đứng yên không tự xóa gốc.
 
 Cứ 5 giây mạch gửi `/api/telemetry`, mỗi 15 giây gửi `/api/controllers/register` tới kiosk.
 

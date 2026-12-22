@@ -14,3 +14,5 @@ bool rail_pin_free(int pin);
 int rail_lamp_gpio(void);
 void rail_lamp(bool on);
 bool rail_lamp_is_on(void);
+/* NC: COM=GND, NC=GPIO; ngắt mạch hoặc chạm công tắc đều trả 1. */
+bool rail_hw_set_limits_enabled(bool on);

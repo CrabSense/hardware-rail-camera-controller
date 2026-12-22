@@ -333,7 +333,7 @@ static esp_err_t command_post(httpd_req_t *req)
 
 static esp_err_t status_get(httpd_req_t *req)
 {
-    char body[560];
+    char body[800];
     rail_status_t rail;
 
     rail_motion_status(&rail);
@@ -341,13 +341,17 @@ static esp_err_t status_get(httpd_req_t *req)
              "{\"deviceCode\":\"%s\",\"ip\":\"%s\",\"m1\":%d,\"m2\":%d,\"m3\":%d,"
              "\"rail\":{\"state\":\"%s\",\"homed\":%s,\"x\":%.2f,\"z\":%.2f,"
              "\"lastId\":\"%s\",\"result\":\"%s\",\"error\":\"%s\","
-             "\"camera\":%s,\"lamp\":%s,\"manual\":%s,\"corners\":\"%s\"}}",
+             "\"camera\":%s,\"lamp\":%s,\"manual\":%s,\"corners\":\"%s\","
+             "\"limitsEnabled\":%s,\"limitOpen\":%u,\"calibrationPhase\":%d,"
+             "\"maxX\":%.2f,\"maxZ\":%.2f}}",
              device_code, ip_text,
              rail.motor_on[0], rail.motor_on[1], rail.motor_on[2],
              rail.moving ? "moving" : "idle", rail.homed ? "true" : "false", rail.x, rail.z,
              rail.last_id, rail.result, rail.error,
              rail_camera_ready() ? "true" : "false", rail_lamp_is_on() ? "true" : "false",
-             rail.manual ? "true" : "false", rail.corners);
+             rail.manual ? "true" : "false", rail.corners,
+             rail.limits_enabled ? "true" : "false", rail.limit_open,
+             rail.calibration_phase, rail.max_x, rail.max_z);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, body);
 }
@@ -452,11 +456,13 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
     /* Chỉ dừng khi đang có mạng rồi mất; chưa vào được mạng thì vẫn thử bằng cáp được. */
     if (ip_text[0] != 0) {
-        rail_motion_stop("wifi");
-        // 2026-11-30 17:03 (+07): mất Wi-Fi thì bắt đặt lại gốc, kể cả khi khung đang đứng yên.
-        rail_motion_forget_zero();
-        // 2026-12-01 21:56 (+07): mất Wi-Fi thì xóa luôn bốn góc, phải ghi lại.
-        rail_motion_set_corners(RAIL_NO_CORNERS);
+        rail_status_t rail;
+        rail_motion_status(&rail);
+        if (rail.moving) {
+            rail_motion_stop("wifi");
+            rail_motion_forget_zero();
+            rail_motion_set_corners(RAIL_NO_CORNERS);
+        }
     }
     ip_text[0] = 0;
     // 2026-12-02 11:09 (+07): mất mạng quá lâu thì khởi động lại để thử mạng khác đã lưu, rồi mở trang cấu hình.

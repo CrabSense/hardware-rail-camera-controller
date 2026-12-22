@@ -371,7 +371,12 @@ void rail_tmc_start(void)
         nvs_close(handle);
     }
     if (rail_tmc_has_pins()) {
-        if (!attach()) {
+        int pins[2 + RAIL_MOTORS] = { cfg.tx, cfg.rx, cfg.diag[0], cfg.diag[1], cfg.diag[2] };
+        if (!pins_usable(pins, 2 + RAIL_MOTORS)) {
+            ESP_LOGE(TAG, "saved TMC pins conflict with reserved limit switch inputs; TMC disabled");
+            cfg.tx = -1;
+            cfg.on = 0;
+        } else if (!attach()) {
             ESP_LOGE(TAG, "khong mo duoc UART hoac chan DIAG");
         } else if (rail_tmc_configure() != 0) {
             ESP_LOGW(TAG, "driver chua tra loi (nguon dong co da bat chua?)");

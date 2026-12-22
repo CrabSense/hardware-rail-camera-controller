@@ -40,6 +40,7 @@ static const char *HELP =
     "jogmax N                   quang duong toi da moi lan jog (mm), mac dinh 1000\n"
     "hold 0|1                   giu luc dong co khi dung yen\n"
     "manual on|off              chinh tay: nha luc de day bang tay (mat goc)\n"
+    "limits on|off|reset        bat NC GPIO33/45/46/47; reset chi khi ca 4 da dong\n"
     "stallpins TX RX D1 D2 D3   chan UART va DIAG noi toi 3 TMC2209\n"
     "stallpins off              bo noi UART (tra MS1, MS2 ve GND)\n"
     "sgtest x|z D P             chay D mm o P % va do tai de chon nguong\n"
@@ -67,6 +68,9 @@ static void print_status(void)
            s.x, s.z, s.last_id, s.result, s.error);
     printf("dong co %d %d %d, dao chieu %d %d %d\n",
            s.motor_on[0], s.motor_on[1], s.motor_on[2], c.invert[0], c.invert[1], c.invert[2]);
+    printf("cong tac NC %s, trai %d phai %d duoi %d tren %d (1=ho/cham bien)\n",
+           s.limits_enabled ? "BAT" : "TAT", !!(s.limit_open & 1), !!(s.limit_open & 2),
+           !!(s.limit_open & 4), !!(s.limit_open & 8));
     printf("spm x %.3f z %.3f, speed %.1f, accel %.1f, max %.1f %.1f, jogmax %.1f, hold %d\n",
            c.spm[RAIL_X], c.spm[RAIL_Z], c.speed, c.accel,
            c.max_mm[RAIL_X], c.max_mm[RAIL_Z], c.jog_max, c.hold);
@@ -277,6 +281,18 @@ static bool handle_words(char *word[], int count)
     } else if (strcmp(word[0], "manual") == 0 && count == 2
                && (strcmp(word[1], "on") == 0 || strcmp(word[1], "off") == 0)) {
         answer(rail_motion_manual(strcmp(word[1], "on") == 0));
+    } else if (strcmp(word[0], "limits") == 0 && count == 2) {
+        rail_status_t current;
+        rail_motion_status(&current);
+        if (current.moving) {
+            answer("busy");
+        } else if (strcmp(word[1], "reset") == 0) {
+            answer(rail_motion_clear_limit());
+        } else if (strcmp(word[1], "on") == 0 || strcmp(word[1], "off") == 0) {
+            answer(rail_hw_set_limits_enabled(strcmp(word[1], "on") == 0) ? NULL : "limit_switch_or_pin_conflict");
+        } else {
+            return false;
+        }
     } else if (strcmp(word[0], "stallpins") == 0 && count == 2 && strcmp(word[1], "off") == 0) {
         report(rail_tmc_remove_pins());
     } else if (strcmp(word[0], "stallpins") == 0 && count == 6) {
