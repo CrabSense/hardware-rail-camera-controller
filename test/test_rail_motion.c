@@ -590,6 +590,14 @@ int main(void)
     fake_limits_enabled = false;
     same(rail_motion_jog("manual-after-trip", RAIL_X, -1, 0, 0, 0), NULL);
     assert(rail_motion_limit_latched());
+    rail_motion_stop(NULL);
+    run(10);
+    fake_limit_open = 0;
+    fake_limits_enabled = true;
+    assert(rail_motion_limit_rearm());
+    assert(!rail_motion_limit_latched());
+    same(status().error, "");
+    same(rail_motion_jog("after-rearm", RAIL_X, -1, 0, 0, 0), NULL);
 
     puts("rail motion OK");
     return 0;

@@ -640,6 +640,23 @@ bool RAIL_ISR rail_motion_limit_latched(void)
     return __atomic_load_n(&limit_latch, __ATOMIC_RELAXED) != 0;
 }
 
+bool rail_motion_limit_rearm(void)
+{
+    bool ready = false;
+    rail_hal_lock();
+    if (!any_running() && cal_phase == CAL_IDLE && rail_hal_limit_state() == 0) {
+        __atomic_store_n(&limit_latch, 0, __ATOMIC_RELAXED);
+        if (strcmp(error, "limit_left") == 0 || strcmp(error, "limit_right") == 0
+            || strcmp(error, "limit_bottom") == 0 || strcmp(error, "limit_top") == 0) {
+            error[0] = 0;
+            result[0] = 0;
+        }
+        ready = true;
+    }
+    rail_hal_unlock();
+    return ready;
+}
+
 bool RAIL_ISR rail_motion_limit_sample(unsigned open_mask)
 {
     if (!open_mask) return false;
