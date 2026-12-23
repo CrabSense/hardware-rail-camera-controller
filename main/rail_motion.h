@@ -95,7 +95,6 @@ void rail_motion_limit_trip(unsigned open_mask);
 bool rail_motion_limit_latched(void);
 /* Trả true khi timer phải dừng trước cạnh STEP tiếp theo. */
 bool rail_motion_limit_sample(unsigned open_mask);
-const char *rail_motion_clear_limit(void);
 
 /* Chạy thử một động cơ (1..3): direction 1, -1 hoặc 0 để dừng. Chạy thử làm mất gốc. */
 const char *rail_motion_motor(int motor, int direction);

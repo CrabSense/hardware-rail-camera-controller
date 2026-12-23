@@ -40,7 +40,7 @@ static const char *HELP =
     "jogmax N                   quang duong toi da moi lan jog (mm), mac dinh 1000\n"
     "hold 0|1                   giu luc dong co khi dung yen\n"
     "manual on|off              chinh tay: nha luc de day bang tay (mat goc)\n"
-    "limits on|off|reset        bat NC GPIO33/45/46/47; reset chi khi ca 4 da dong\n"
+    "limits on|off              bat/tat bao ve NC GPIO33/45/46/47\n"
     "stallpins TX RX D1 D2 D3   chan UART va DIAG noi toi 3 TMC2209\n"
     "stallpins off              bo noi UART (tra MS1, MS2 ve GND)\n"
     "sgtest x|z D P             chay D mm o P % va do tai de chon nguong\n"
@@ -286,8 +286,6 @@ static bool handle_words(char *word[], int count)
         rail_motion_status(&current);
         if (current.moving) {
             answer("busy");
-        } else if (strcmp(word[1], "reset") == 0) {
-            answer(rail_motion_clear_limit());
         } else if (strcmp(word[1], "on") == 0 || strcmp(word[1], "off") == 0) {
             answer(rail_hw_set_limits_enabled(strcmp(word[1], "on") == 0) ? NULL : "limit_switch_or_pin_conflict");
         } else {

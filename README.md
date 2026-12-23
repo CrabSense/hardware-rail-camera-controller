@@ -65,15 +65,16 @@ Gõ lệnh qua cổng USB nối UART (cổng cho `monitor`), 115200. Thoát `mon
 | `jogmax 100` | Đoạn tối đa mỗi lệnh khi chưa đặt gốc |
 | `zone 600 400`, `zone off` | Khóa hoặc mở vùng an toàn (từ gốc đến X, Z) |
 | `hold 1` | Giữ lực động cơ khi đứng yên và đã đặt gốc |
-| `limits on`, `limits off`, `limits reset` | Bật bảo vệ bốn công tắc NC; tắt; xóa lỗi sau khi cả bốn đã đóng lại |
+| `limits on`, `limits off` | Bật hoặc tắt bảo vệ bốn công tắc NC |
 | `lamppin N`, `lamp 1` | Chân đèn, bật tắt đèn |
 | `capture` | Chụp thử |
 
 Cấu hình được lưu trên mạch. Gốc không được lưu. Bảo vệ công tắc mặc định **tắt** để bản
 firmware mới không khóa ray chưa lắp đủ bốn công tắc. Sau khi đấu đủ dây, kiểm tra `status`
 thấy cả bốn ở mức 0 rồi mới gõ `limits on`. Khi công tắc tác động trong lúc chạy, ESP ngừng
-phát xung trước nhịp tiếp theo, giữ lực động cơ, bỏ gốc và giữ lỗi biên. Kiểm tra nguyên nhân,
-đưa cụm ra khỏi biên bằng chế độ chỉnh tay, xác nhận cả bốn đã đóng rồi `limits reset`.
+phát xung trước nhịp tiếp theo, giữ lực động cơ, bỏ gốc và lưu sự cố trong lịch sử. Kiểm tra nguyên nhân;
+nếu cần dịch tay sau khi đã kiểm tra cơ khí, tắt bảo vệ NC trên Web trước khi điều khiển. Khi NC bật,
+không cho chạy nếu công tắc đang tác động hoặc dây đang hở.
 
 ## Chiều và hiệu chỉnh (làm lần đầu)
 

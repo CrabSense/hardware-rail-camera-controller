@@ -587,9 +587,9 @@ int main(void)
     same(status().error, "limit_right");
     assert(!status().homed && hw.enabled);
     same(rail_motion_jog("after-trip", RAIL_X, -1, 0, 0, 0), "limit_switch");
-    fake_limit_open = 0;
-    same(rail_motion_clear_limit(), NULL);
-    assert(!rail_motion_limit_latched());
+    fake_limits_enabled = false;
+    same(rail_motion_jog("manual-after-trip", RAIL_X, -1, 0, 0, 0), NULL);
+    assert(rail_motion_limit_latched());
 
     puts("rail motion OK");
     return 0;

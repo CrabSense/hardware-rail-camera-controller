@@ -659,23 +659,6 @@ bool RAIL_ISR rail_motion_limit_sample(unsigned open_mask)
     return true;
 }
 
-const char *rail_motion_clear_limit(void)
-{
-    const char *answer = NULL;
-    rail_hal_lock();
-    if (any_running()) {
-        answer = "busy";
-    } else if (rail_hal_limits_enabled() && rail_hal_limit_state()) {
-        answer = "limit_switch";
-    } else {
-        __atomic_store_n(&limit_latch, 0, __ATOMIC_RELAXED);
-        result[0] = 0;
-        error[0] = 0;
-    }
-    rail_hal_unlock();
-    return answer;
-}
-
 const char *rail_motion_motor(int motor, int direction)
 {
     const char *answer = NULL;
