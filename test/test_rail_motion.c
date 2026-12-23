@@ -570,34 +570,39 @@ int main(void)
         run(10);
     }
 
-    /* NC hở chặn lệnh mới; khi chạm trong lúc phát xung thì khóa gốc và giữ lỗi tới khi xử lý tại mạch. */
+    /* Each direction is qualified independently. Closed samples reset the timer. */
+    for (int edge = 0; edge < 4; edge++) {
+        fresh();
+        fake_limits_enabled = true;
+        unsigned bit = 1u << edge;
+        int axis = edge / 2;
+        fake_limit_open = bit;
+        same(rail_motion_jog("test-limit", axis, 10, 0, 0, 0), NULL);
+        assert(!rail_motion_limit_sample(bit, axis, 0));
+        assert(!rail_motion_limit_sample(0, axis, 900000));
+        assert(!rail_motion_limit_sample(bit, axis, 1000000));
+        assert(!rail_motion_limit_sample(bit, axis, 1999999));
+        assert(rail_motion_limit_sample(bit, axis, 2000000));
+        axis_running[axis] = 0;
+        rail_motion_finished(axis);
+        run(1.5);
+        assert(!status().moving);
+        same(status().result, "error");
+        same(status().error, ((const char *[]){"limit_left", "limit_right", "limit_bottom", "limit_top"})[edge]);
+        same(rail_motion_jog("test-limit", axis, 10, 0, 0, 0), NULL);
+        assert(!status().moving);
+    }
+
     fresh();
     fake_limits_enabled = true;
-    fake_limit_open = 1;
-    same(rail_motion_set_zero(), "limit_switch");
-    fake_limit_open = 0;
-    same(rail_motion_set_zero(), NULL);
-    same(rail_motion_move("hard-limit", 200, 0, 50, 500, 500), NULL);
-    fake_limit_open = 2;
-    rail_motion_limit_trip(fake_limit_open);
-    assert(rail_motion_limit_latched());
-    axis_running[RAIL_X] = 0;
-    rail_motion_finished(RAIL_X);
-    same(status().result, "error");
-    same(status().error, "limit_right");
-    assert(!status().homed && hw.enabled);
-    same(rail_motion_jog("after-trip", RAIL_X, -1, 0, 0, 0), "limit_switch");
-    fake_limits_enabled = false;
-    same(rail_motion_jog("manual-after-trip", RAIL_X, -1, 0, 0, 0), NULL);
-    assert(rail_motion_limit_latched());
-    rail_motion_stop(NULL);
-    run(10);
-    fake_limit_open = 0;
-    fake_limits_enabled = true;
-    assert(rail_motion_limit_rearm());
-    assert(!rail_motion_limit_latched());
-    same(status().error, "");
-    same(rail_motion_jog("after-rearm", RAIL_X, -1, 0, 0, 0), NULL);
+    same(rail_motion_home("home-limit", 10), NULL);
+    assert(!rail_motion_limit_sample(4, RAIL_Z, 0));
+    assert(rail_motion_limit_sample(4, RAIL_Z, 1000000));
+    axis_running[RAIL_Z] = 0;
+    rail_motion_finished(RAIL_Z);
+    run(1.5);
+    assert(!status().moving && !status().homed);
+    same(status().error, "limit_bottom");
 
     puts("rail motion OK");
     return 0;

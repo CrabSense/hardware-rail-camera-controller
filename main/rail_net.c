@@ -11,6 +11,7 @@
 #include "esp_mac.h"
 #include "esp_event.h"
 #include "esp_http_client.h"
+#include "esp_timer.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -497,32 +498,38 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     start_http();
 }
 
-static void post_json(const char *url, const char *body)
+static bool post_json(const char *url, const char *body)
 {
     esp_http_client_config_t config = { .url = url, .timeout_ms = 3000 };
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (client == NULL) {
-        return;
+        return false;
     }
     esp_http_client_set_method(client, HTTP_METHOD_POST);
     esp_http_client_set_header(client, "Content-Type", "application/json");
     esp_http_client_set_post_field(client, body, strlen(body));
-    esp_http_client_perform(client);
+    esp_err_t sent = esp_http_client_perform(client);
+    int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
+    return sent == ESP_OK && status >= 200 && status < 300;
 }
 
 static void telemetry_task(void *arg)
 {
     char url[112];
     char body[480];
-    int tick = 0;
+    int64_t next_heartbeat = 0, next_register = 0, next_retry = 0;
+    int last_open = -1, last_enabled = -1;
     (void)arg;
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        vTaskDelay(pdMS_TO_TICKS(50));
         if (ip_text[0] == 0 || kiosk_url[0] == 0) {
+            last_open = -1;
             continue;
         }
-        if (tick++ % 3 == 0) {
+        int64_t now = esp_timer_get_time();
+        if (now >= next_register) {
+            next_register = now + 15000000;
             snprintf(url, sizeof(url), "%s/api/controllers/register", kiosk_url);
             snprintf(body, sizeof(body),
                      "{\"deviceCode\":\"%s\",\"controller_id\":\"%s\",\"mac\":\"%s\","
@@ -533,16 +540,25 @@ static void telemetry_task(void *arg)
         }
         rail_status_t rail;
         rail_motion_status(&rail);
+        if (now < next_retry || (now < next_heartbeat && last_open == (int)rail.limit_open
+            && last_enabled == (int)rail.limits_enabled)) continue;
         snprintf(url, sizeof(url), "%s/api/telemetry", kiosk_url);
         snprintf(body, sizeof(body),
                  "{\"deviceCode\":\"%s\",\"mac\":\"%s\",\"ipAddress\":\"%s\","
+                 "\"limitsEnabled\":%s,\"limitOpen\":%u,"
                  "\"readings\":["
                  "{\"pin\":1,\"sensor\":\"m1\",\"val\":%d,\"unit\":\"run\"},"
                  "{\"pin\":2,\"sensor\":\"m2\",\"val\":%d,\"unit\":\"run\"},"
                  "{\"pin\":3,\"sensor\":\"m3\",\"val\":%d,\"unit\":\"run\"}]}",
-                 device_code, mac_text, ip_text,
+                 device_code, mac_text, ip_text, rail.limits_enabled ? "true" : "false", rail.limit_open,
                  rail.motor_on[0], rail.motor_on[1], rail.motor_on[2]);
-        post_json(url, body);
+        if (post_json(url, body)) {
+            last_open = rail.limit_open;
+            last_enabled = rail.limits_enabled;
+            next_heartbeat = now + 5000000;
+        } else {
+            next_retry = esp_timer_get_time() + 1000000;
+        }
     }
 }
 

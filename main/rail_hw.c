@@ -7,6 +7,7 @@
 
 #include <string.h>
 #include "driver/gpio.h"
+#include "driver/gpio_filter.h"
 #include "driver/gptimer.h"
 #include "esp_attr.h"
 #include "esp_check.h"
@@ -80,9 +81,9 @@ static bool IRAM_ATTR step_isr(gptimer_handle_t timer, const gptimer_alarm_event
     pulse_t *pulse = &pulses[axis];
     (void)event;
 
-    /* Dừng tại ESP trước cạnh STEP tiếp theo, không chờ HTTP/Kiosk/BE. */
+    /* ESP ngừng STEP khi công tắc thường đã hở liên tục đủ ngưỡng. */
     if (limits_enabled && (rail_motion_limit_latched()
-                           || rail_motion_limit_sample(rail_hal_limit_state()))) {
+                           || rail_motion_limit_sample(rail_hal_limit_state(), axis, (uint32_t)esp_timer_get_time()))) {
         for (int i = 0; i < RAIL_MOTORS; i++) {
             if (pulse->high & (1u << i)) {
                 gpio_set_level(step_gpio[i], 0);
@@ -326,6 +327,13 @@ void rail_hw_start(void)
         .pull_up_en = GPIO_PULLUP_ENABLE, .pull_down_en = GPIO_PULLDOWN_DISABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&limit_io));
+    // Reject short glitches at the GPIO. The STEP ISR still stops on the first open sample.
+    for (int i = 0; i < 4; i++) {
+        gpio_pin_glitch_filter_config_t filter_config = { .gpio_num = limit_gpio[i] };
+        gpio_glitch_filter_handle_t filter;
+        ESP_ERROR_CHECK(gpio_new_pin_glitch_filter(&filter_config, &filter));
+        ESP_ERROR_CHECK(gpio_glitch_filter_enable(filter));
+    }
     gpio_set_level(MOTOR_EN_GPIO, 1);
     for (int i = 0; i < RAIL_MOTORS; i++) {
         gpio_set_level(step_gpio[i], 0);

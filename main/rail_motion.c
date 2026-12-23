@@ -64,6 +64,8 @@ static int32_t pulse_done[RAIL_AXES];
 static float pulse_quiet[RAIL_AXES];
 static float noload_quiet;
 static volatile unsigned limit_latch;
+static unsigned limit_pending_mask[RAIL_AXES];
+static uint32_t limit_open_since_us[RAIL_AXES][4];
 typedef enum {
     CAL_IDLE, CAL_BOTTOM, CAL_BOTTOM_BACK, CAL_BOTTOM_LATCH, CAL_BOTTOM_CLEAR,
     CAL_LEFT, CAL_LEFT_BACK, CAL_LEFT_LATCH, CAL_LEFT_CLEAR,
@@ -179,6 +181,7 @@ void rail_motion_init(const rail_config_t *config)
     stop_reason = NULL;
     last_id[0] = 0;
     limit_latch = 0;
+    memset(limit_pending_mask, 0, sizeof(limit_pending_mask));
     cal_phase = CAL_IDLE;
     cal_hit = false;
     cal_expected = cal_allowed = 0;
@@ -334,6 +337,8 @@ static void request_stop(const char *why)
 
 static void begin(const char *id)
 {
+    __atomic_store_n(&limit_latch, 0, __ATOMIC_RELAXED);
+    memset(limit_pending_mask, 0, sizeof(limit_pending_mask));
     copy(last_id, sizeof(last_id), id);
     result[0] = 0;
     error[0] = 0;
@@ -424,8 +429,6 @@ const char *rail_motion_move(const char *id, float x, float z, float speed, floa
         answer = "manual";
     } else if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
-    } else if (rail_hal_limits_enabled() && (limit_latch || rail_hal_limit_state())) {
-        answer = "limit_switch";
     } else if (!isfinite(x) || !isfinite(z)) {
         answer = "bad_request";
     } else if (!homed) {
@@ -456,8 +459,6 @@ const char *rail_motion_home(const char *id, float speed)
         answer = "manual";
     } else if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
-    } else if (rail_hal_limits_enabled() && (limit_latch || rail_hal_limit_state())) {
-        answer = "limit_switch";
     } else if (rail_hal_limits_enabled()) {
         if (!rail_hal_drivers_ready()) {
             answer = "driver";
@@ -488,8 +489,6 @@ const char *rail_motion_jog(const char *id, int axis, float distance, float spee
         answer = "manual";
     } else if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
-    } else if (rail_hal_limits_enabled() && (limit_latch || rail_hal_limit_state())) {
-        answer = "limit_switch";
     } else if ((axis != RAIL_X && axis != RAIL_Z) || !isfinite(distance) || distance == 0) {
         answer = "bad_request";
     } else {
@@ -519,8 +518,6 @@ const char *rail_motion_set_zero(void)
         answer = "busy";
     } else if (rail_hal_limits_enabled()) {
         answer = "use_home";
-    } else if (rail_hal_limits_enabled() && (limit_latch || rail_hal_limit_state())) {
-        answer = "limit_switch";
     } else {
         axes[RAIL_X].position = 0;
         axes[RAIL_Z].position = 0;
@@ -657,22 +654,19 @@ bool rail_motion_limit_rearm(void)
     return ready;
 }
 
-bool RAIL_ISR rail_motion_limit_sample(unsigned open_mask)
+bool RAIL_ISR rail_motion_limit_sample(unsigned open_mask, int axis, uint32_t now_us)
 {
-    if (!open_mask) return false;
-    if (cal_phase != CAL_IDLE) {
-        unsigned unexpected = open_mask & ~(cal_expected | cal_allowed);
-        if (unexpected) {
-            rail_motion_limit_trip(unexpected);
-            return true;
-        }
-        if (open_mask & cal_expected) {
-            cal_hit = true;
-            return true;
-        }
-        return false; /* công tắc của pha rút khỏi biên vẫn đang mở */
+    unsigned pending = limit_pending_mask[axis];
+    unsigned qualified = 0;
+    limit_pending_mask[axis] = open_mask;
+    for (unsigned i = 0; i < 4; i++) {
+        unsigned bit = 1u << i;
+        if (!(open_mask & bit)) continue;
+        if (!(pending & bit)) limit_open_since_us[axis][i] = now_us;
+        else if ((uint32_t)(now_us - limit_open_since_us[axis][i]) >= 1000000u) qualified |= bit;
     }
-    rail_motion_limit_trip(open_mask);
+    if (!qualified) return false;
+    rail_motion_limit_trip(qualified);
     return true;
 }
 
@@ -710,8 +704,6 @@ const char *rail_motion_motor(int motor, int direction)
     } else if (cfg.safe_mm[RAIL_X] > 0 || cfg.safe_mm[RAIL_Z] > 0) {
         // 2026-11-30 17:10 (+07): chạy thử không có đích nên không chặn được theo vùng: đã khóa vùng thì từ chối.
         answer = "limit";
-    } else if (rail_hal_limits_enabled() && (limit_latch || rail_hal_limit_state())) {
-        answer = "limit_switch";
     } else if (manual) {
         answer = "manual";
     } else if (rail_job || cal_phase != CAL_IDLE) {

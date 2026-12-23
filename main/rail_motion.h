@@ -94,7 +94,7 @@ void rail_motion_stop(const char *why);
 void rail_motion_limit_trip(unsigned open_mask);
 bool rail_motion_limit_latched(void);
 /* Trả true khi timer phải dừng trước cạnh STEP tiếp theo. */
-bool rail_motion_limit_sample(unsigned open_mask);
+bool rail_motion_limit_sample(unsigned open_mask, int axis, uint32_t now_us);
 /* Chỉ tái kích hoạt bảo vệ khi ray đứng yên và cả bốn công tắc đã đóng. */
 bool rail_motion_limit_rearm(void);
 
