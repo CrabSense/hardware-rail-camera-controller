@@ -66,6 +66,10 @@ static float noload_quiet;
 static volatile unsigned limit_latch;
 static unsigned limit_pending_mask[RAIL_AXES];
 static uint32_t limit_open_since_us[RAIL_AXES][4];
+static uint32_t limit_closed_since_us[RAIL_AXES][4];
+static unsigned limit_closing_mask[RAIL_AXES];
+static volatile uint32_t limit_max_open_us[RAIL_AXES][4];
+static volatile uint32_t limit_closed_transitions[RAIL_AXES][4];
 typedef enum {
     CAL_IDLE, CAL_BOTTOM, CAL_BOTTOM_BACK, CAL_BOTTOM_LATCH, CAL_BOTTOM_CLEAR,
     CAL_LEFT, CAL_LEFT_BACK, CAL_LEFT_LATCH, CAL_LEFT_CLEAR,
@@ -182,6 +186,7 @@ void rail_motion_init(const rail_config_t *config)
     last_id[0] = 0;
     limit_latch = 0;
     memset(limit_pending_mask, 0, sizeof(limit_pending_mask));
+    memset(limit_closing_mask, 0, sizeof(limit_closing_mask));
     cal_phase = CAL_IDLE;
     cal_hit = false;
     cal_expected = cal_allowed = 0;
@@ -339,6 +344,7 @@ static void begin(const char *id)
 {
     __atomic_store_n(&limit_latch, 0, __ATOMIC_RELAXED);
     memset(limit_pending_mask, 0, sizeof(limit_pending_mask));
+    memset(limit_closing_mask, 0, sizeof(limit_closing_mask));
     copy(last_id, sizeof(last_id), id);
     result[0] = 0;
     error[0] = 0;
@@ -656,18 +662,59 @@ bool rail_motion_limit_rearm(void)
 
 bool RAIL_ISR rail_motion_limit_sample(unsigned open_mask, int axis, uint32_t now_us)
 {
+    unsigned relevant = 0;
+    if (axes[axis].running) {
+        if (axis == RAIL_X) relevant |= axes[axis].sign > 0 ? 1u : 2u;
+        else relevant |= axes[axis].sign > 0 ? 4u : 8u;
+    }
+    if (line.on) {
+        int other = 1 - axis;
+        if (axes[other].running) {
+            if (other == RAIL_X) relevant |= axes[other].sign > 0 ? 1u : 2u;
+            else relevant |= axes[other].sign > 0 ? 4u : 8u;
+        }
+    }
+    open_mask &= relevant;
     unsigned pending = limit_pending_mask[axis];
     unsigned qualified = 0;
-    limit_pending_mask[axis] = open_mask;
     for (unsigned i = 0; i < 4; i++) {
         unsigned bit = 1u << i;
-        if (!(open_mask & bit)) continue;
-        if (!(pending & bit)) limit_open_since_us[axis][i] = now_us;
-        else if ((uint32_t)(now_us - limit_open_since_us[axis][i]) >= 1000000u) qualified |= bit;
+        if (!(open_mask & bit)) {
+            if (pending & bit) {
+                if (!(limit_closing_mask[axis] & bit)) {
+                    limit_closing_mask[axis] |= bit;
+                    limit_closed_since_us[axis][i] = now_us;
+                    limit_closed_transitions[axis][i]++;
+                } else if ((uint32_t)(now_us - limit_closed_since_us[axis][i]) >= 20000u) {
+                    pending &= ~bit;
+                    limit_closing_mask[axis] &= ~bit;
+                }
+            }
+            continue;
+        }
+        if ((limit_closing_mask[axis] & bit)
+            && (uint32_t)(now_us - limit_closed_since_us[axis][i]) >= 20000u) {
+            pending &= ~bit;
+        }
+        limit_closing_mask[axis] &= ~bit;
+        if (!(pending & bit)) {
+            limit_open_since_us[axis][i] = now_us;
+            pending |= bit;
+        }
+        uint32_t duration = now_us - limit_open_since_us[axis][i];
+        if (duration > limit_max_open_us[axis][i]) limit_max_open_us[axis][i] = duration;
+        if (duration >= 100000u) qualified |= bit;
     }
+    limit_pending_mask[axis] = pending;
     if (!qualified) return false;
     rail_motion_limit_trip(qualified);
     return true;
+}
+
+void rail_motion_limit_trace(int axis, unsigned edge, uint32_t *max_open_us, uint32_t *closed_transitions)
+{
+    *max_open_us = limit_max_open_us[axis][edge];
+    *closed_transitions = limit_closed_transitions[axis][edge];
 }
 
 const char *rail_motion_motor(int motor, int direction)

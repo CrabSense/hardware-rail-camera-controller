@@ -4,6 +4,7 @@
  * 2026-11-30 22:43 (+07): lệnh chỉnh tay (manual) và phát hiện kẹt TMC2209 (stall, stallpins, stallthr, sgtest).
  */
 #include <math.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +72,16 @@ static void print_status(void)
     printf("cong tac NC %s, trai %d phai %d duoi %d tren %d (1=ho/cham bien)\n",
            s.limits_enabled ? "BAT" : "TAT", !!(s.limit_open & 1), !!(s.limit_open & 2),
            !!(s.limit_open & 4), !!(s.limit_open & 8));
+    for (int axis = 0; axis < RAIL_AXES; axis++) {
+        uint32_t duration[4], closed[4];
+        for (unsigned edge = 0; edge < 4; edge++) {
+            rail_motion_limit_trace(axis, edge, &duration[edge], &closed[edge]);
+        }
+        printf("STEP %c edges=%" PRIu32 " max_open_us=%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32
+               " closed=%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 "\n",
+               axis == RAIL_X ? 'X' : 'Z', rail_hw_step_trace(axis),
+               duration[0], duration[1], duration[2], duration[3], closed[0], closed[1], closed[2], closed[3]);
+    }
     printf("spm x %.3f z %.3f, speed %.1f, accel %.1f, max %.1f %.1f, jogmax %.1f, hold %d\n",
            c.spm[RAIL_X], c.spm[RAIL_Z], c.speed, c.accel,
            c.max_mm[RAIL_X], c.max_mm[RAIL_Z], c.jog_max, c.hold);

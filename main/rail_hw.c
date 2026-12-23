@@ -41,6 +41,12 @@ typedef struct {
 } pulse_t;
 
 static pulse_t pulses[RAIL_AXES];
+static volatile uint32_t step_trace_edges[RAIL_AXES];
+
+uint32_t rail_hw_step_trace(int axis)
+{
+    return step_trace_edges[axis];
+}
 static SemaphoreHandle_t lock;
 static int lamp_gpio = -1;
 static bool lamp_on;
@@ -99,6 +105,7 @@ static bool IRAM_ATTR step_isr(gptimer_handle_t timer, const gptimer_alarm_event
     pulse->level ^= 1;
     if (pulse->level) {
         pulse->high = rail_motion_mask(axis);
+        if (pulse->high) step_trace_edges[axis]++;
         for (int i = 0; i < RAIL_MOTORS; i++) {
             if (pulse->high & (1u << i)) {
                 gpio_set_level(step_gpio[i], 1);

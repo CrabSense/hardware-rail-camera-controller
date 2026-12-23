@@ -9,6 +9,8 @@
 #include <string.h>
 #include "rail_motion.h"
 
+void rail_hal_save_calibration(void) {}
+
 static struct {
     int running;
     uint32_t hz;
@@ -570,19 +572,22 @@ int main(void)
         run(10);
     }
 
-    /* Each direction is qualified independently. Closed samples reset the timer. */
+    /* Short closed pulses do not erase an open interval; stable closure resets it. */
     for (int edge = 0; edge < 4; edge++) {
         fresh();
         fake_limits_enabled = true;
         unsigned bit = 1u << edge;
         int axis = edge / 2;
         fake_limit_open = bit;
-        same(rail_motion_jog("test-limit", axis, 10, 0, 0, 0), NULL);
+        same(rail_motion_jog("test-limit", axis, (edge % 2) ? -10 : 10, 0, 0, 0), NULL);
         assert(!rail_motion_limit_sample(bit, axis, 0));
-        assert(!rail_motion_limit_sample(0, axis, 900000));
-        assert(!rail_motion_limit_sample(bit, axis, 1000000));
-        assert(!rail_motion_limit_sample(bit, axis, 1999999));
-        assert(rail_motion_limit_sample(bit, axis, 2000000));
+        assert(!rail_motion_limit_sample(0, axis, 40000));
+        assert(!rail_motion_limit_sample(0, axis, 60000));
+        assert(!rail_motion_limit_sample(bit, axis, 70000));
+        assert(!rail_motion_limit_sample(0, axis, 100000));
+        assert(!rail_motion_limit_sample(bit, axis, 101000));
+        assert(!rail_motion_limit_sample(bit, axis, 169999));
+        assert(rail_motion_limit_sample(bit, axis, 170000));
         axis_running[axis] = 0;
         rail_motion_finished(axis);
         run(1.5);
@@ -597,7 +602,7 @@ int main(void)
     fake_limits_enabled = true;
     same(rail_motion_home("home-limit", 10), NULL);
     assert(!rail_motion_limit_sample(4, RAIL_Z, 0));
-    assert(rail_motion_limit_sample(4, RAIL_Z, 1000000));
+    assert(rail_motion_limit_sample(4, RAIL_Z, 100000));
     axis_running[RAIL_Z] = 0;
     rail_motion_finished(RAIL_Z);
     run(1.5);
