@@ -424,9 +424,7 @@ const char *rail_motion_move(const char *id, float x, float z, float speed, floa
         answer = "manual";
     } else if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
-    } else if (!rail_hal_limits_enabled()) {
-        answer = "limits_disabled";
-    } else if (limit_latch || rail_hal_limit_state()) {
+    } else if (rail_hal_limits_enabled() && (limit_latch || rail_hal_limit_state())) {
         answer = "limit_switch";
     } else if (!isfinite(x) || !isfinite(z)) {
         answer = "bad_request";
@@ -458,9 +456,7 @@ const char *rail_motion_home(const char *id, float speed)
         answer = "manual";
     } else if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
-    } else if (!rail_hal_limits_enabled()) {
-        answer = "limits_disabled";
-    } else if (limit_latch || rail_hal_limit_state()) {
+    } else if (rail_hal_limits_enabled() && (limit_latch || rail_hal_limit_state())) {
         answer = "limit_switch";
     } else if (rail_hal_limits_enabled()) {
         if (!rail_hal_drivers_ready()) {
@@ -492,9 +488,7 @@ const char *rail_motion_jog(const char *id, int axis, float distance, float spee
         answer = "manual";
     } else if (any_running() || cal_phase != CAL_IDLE) {
         answer = "busy";
-    } else if (!rail_hal_limits_enabled()) {
-        answer = "limits_disabled";
-    } else if (limit_latch || rail_hal_limit_state()) {
+    } else if (rail_hal_limits_enabled() && (limit_latch || rail_hal_limit_state())) {
         answer = "limit_switch";
     } else if ((axis != RAIL_X && axis != RAIL_Z) || !isfinite(distance) || distance == 0) {
         answer = "bad_request";
@@ -525,7 +519,7 @@ const char *rail_motion_set_zero(void)
         answer = "busy";
     } else if (rail_hal_limits_enabled()) {
         answer = "use_home";
-    } else if (limit_latch || (rail_hal_limits_enabled() && rail_hal_limit_state())) {
+    } else if (rail_hal_limits_enabled() && (limit_latch || rail_hal_limit_state())) {
         answer = "limit_switch";
     } else {
         axes[RAIL_X].position = 0;
@@ -716,9 +710,7 @@ const char *rail_motion_motor(int motor, int direction)
     } else if (cfg.safe_mm[RAIL_X] > 0 || cfg.safe_mm[RAIL_Z] > 0) {
         // 2026-11-30 17:10 (+07): chạy thử không có đích nên không chặn được theo vùng: đã khóa vùng thì từ chối.
         answer = "limit";
-    } else if (!rail_hal_limits_enabled()) {
-        answer = "limits_disabled";
-    } else if (limit_latch || rail_hal_limit_state()) {
+    } else if (rail_hal_limits_enabled() && (limit_latch || rail_hal_limit_state())) {
         answer = "limit_switch";
     } else if (manual) {
         answer = "manual";
