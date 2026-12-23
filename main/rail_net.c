@@ -273,6 +273,20 @@ static const char *run_command(const char *body, const char *cmd)
         }
         return rail_motion_manual(value != 0);
     }
+    if (strcmp(cmd, "limits") == 0) {
+        rail_status_t current;
+        if (!number(body, "on", &value) || (value != 0 && value != 1 && value != 2)) {
+            return "bad_request";
+        }
+        rail_motion_status(&current);
+        if (current.moving) {
+            return "busy";
+        }
+        if (value == 2) {
+            return rail_motion_clear_limit();
+        }
+        return rail_hw_set_limits_enabled(value == 1) ? NULL : "limit_switch_or_pin_conflict";
+    }
     if (strcmp(cmd, "stop") == 0 && !one_motor) {
         rail_motion_stop(NULL);
         return NULL;

@@ -81,7 +81,7 @@ static bool IRAM_ATTR step_isr(gptimer_handle_t timer, const gptimer_alarm_event
     (void)event;
 
     /* Dừng tại ESP trước cạnh STEP tiếp theo, không chờ HTTP/Kiosk/BE. */
-    if (rail_motion_limit_latched() || (limits_enabled && rail_motion_limit_sample(rail_hal_limit_state()))) {
+    if (!limits_enabled || rail_motion_limit_latched() || rail_motion_limit_sample(rail_hal_limit_state())) {
         for (int i = 0; i < RAIL_MOTORS; i++) {
             if (pulse->high & (1u << i)) {
                 gpio_set_level(step_gpio[i], 0);
