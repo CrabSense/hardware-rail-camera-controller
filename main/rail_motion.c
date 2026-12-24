@@ -269,7 +269,7 @@ static void start_axis(int axis, int32_t steps, int sign, unsigned mask, float t
     start_timer(axis);
 }
 
-/* Các pha tự dò chỉ dùng một trục mỗi lần; max cấu hình là giới hạn tìm công tắc. */
+/* Các pha tự dò chỉ dùng một trục mỗi lần. */
 static void cal_start(calibration_phase_t phase, int axis, int sign, float mm, float speed,
                       unsigned expected, unsigned allowed)
 {
@@ -285,7 +285,15 @@ static void cal_start(calibration_phase_t phase, int axis, int sign, float mm, f
 
 static void cal_seek(calibration_phase_t phase, int axis, int sign, unsigned expected, float speed)
 {
-    cal_start(phase, axis, sign, cfg.max_mm[axis] + 10.0f, speed, expected, 0);
+    cal_phase = phase;
+    cal_hit = false;
+    cal_expected = expected;
+    cal_allowed = 0;
+    result[0] = 0;
+    error[0] = 0;
+    prepare_axis(axis, ENDLESS, sign, motors_of(axis), top_hz_for(axis, speed));
+    axes[axis].raw = false;
+    start_timer(axis);
 }
 
 static void cal_target(calibration_phase_t phase, int axis, int32_t target)
@@ -398,9 +406,6 @@ static int32_t to_steps(int axis, float mm)
 
 static void note_limits(float max_x, float max_z)
 {
-    if (rail_hal_limits_enabled()) {
-        return; /* kích thước đo từ công tắc trên ESP, BE không được nới ra */
-    }
     if (max_x > 0 && max_x <= 10000) {
         cfg.max_mm[RAIL_X] = max_x;
     }
@@ -473,7 +478,10 @@ const char *rail_motion_home(const char *id, float speed)
             homed = false;
             hold_ok = true;
             set_enabled(true);
-            cal_seek(CAL_BOTTOM, RAIL_Z, 1, 4u, 12.0f);
+            if (rail_hal_limit_state() & 1u)
+                cal_start(CAL_LEFT_BACK, RAIL_X, -1, CAL_CLEAR_MM, 10, 0, 1u);
+            else
+                cal_seek(CAL_LEFT, RAIL_X, 1, 1u, 12.0f);
         }
     } else if (!homed) {
         answer = "no_origin";
@@ -498,12 +506,13 @@ const char *rail_motion_jog(const char *id, int axis, float distance, float spee
     } else if ((axis != RAIL_X && axis != RAIL_Z) || !isfinite(distance) || distance == 0) {
         answer = "bad_request";
     } else {
+        note_limits(max_x, max_z);
         float now = axes[axis].position / cfg.spm[axis];
         float cap = axis == RAIL_X ? max_x : max_z;
-        /* Không lấy jog_max trong NVS (bản cũ hay để 100 mm nên 4 hướng 255 mm đều limit).
-         * Một lệnh tối đa 1 m. Đã gốc mà đích vượt khổ lệnh gửi thì từ chối. */
+        /* Khi NC đang bật, công tắc hành trình bảo vệ giới hạn chạy tay.
+         * Khi NC tắt, tiếp tục dùng giới hạn tọa độ đã cấu hình. */
         float next_ui = -(now + distance);
-        if (fabsf(distance) > 1000.01f || (homed && (!inside(axis, next_ui)
+        if (fabsf(distance) > 1000.01f || (!rail_hal_limits_enabled() && homed && (!inside(axis, next_ui)
             || (cap > 0 && next_ui > cap + 0.01f)))) {
             answer = "limit";
         } else {
@@ -707,6 +716,11 @@ bool RAIL_ISR rail_motion_limit_sample(unsigned open_mask, int axis, uint32_t no
     }
     limit_pending_mask[axis] = pending;
     if (!qualified) return false;
+    if (cal_phase != CAL_IDLE && (qualified & cal_expected) != 0
+        && (qualified & ~cal_expected) == 0) {
+        cal_hit = true;
+        return true;
+    }
     rail_motion_limit_trip(qualified);
     return true;
 }
@@ -962,7 +976,12 @@ static void cal_advance(void)
         return;
     case CAL_BOTTOM_CLEAR:
         if (open & 4u) break;
-        cal_seek(CAL_LEFT, RAIL_X, 1, 1u, 12);
+        axes[RAIL_Z].position = 0;
+        cal_phase = CAL_IDLE;
+        cal_expected = cal_allowed = 0;
+        homed = true;
+        copy(result, sizeof(result), "done");
+        save_calibration = true;
         return;
     case CAL_LEFT:
         if (!cal_hit) break;
@@ -979,7 +998,11 @@ static void cal_advance(void)
         return;
     case CAL_LEFT_CLEAR:
         if (open & 1u) break;
-        cal_seek(CAL_TOP, RAIL_Z, -1, 8u, 12);
+        axes[RAIL_X].position = 0;
+        if (open & 4u)
+            cal_start(CAL_BOTTOM_BACK, RAIL_Z, -1, CAL_CLEAR_MM, 10, 0, 4u);
+        else
+            cal_seek(CAL_BOTTOM, RAIL_Z, 1, 4u, 12);
         return;
     case CAL_TOP:
         if (!cal_hit) break;

@@ -123,13 +123,15 @@ static rail_status_t status(void)
     return s;
 }
 
-static void same(const char *got, const char *want)
+static void same_at(const char *got, const char *want, int line)
 {
     if (want == NULL ? got != NULL : got == NULL || strcmp(got, want) != 0) {
-        printf("got %s want %s\n", got ? got : "NULL", want ? want : "NULL");
+        printf("line %d: got %s want %s\n", line, got ? got : "NULL", want ? want : "NULL");
+        fflush(stdout);
         assert(0);
     }
 }
+#define same(got, want) same_at((got), (want), __LINE__)
 
 static void fresh(void)
 {
@@ -250,10 +252,11 @@ int main(void)
     run(30);
     rail_motion_stop(NULL);
     run(10);
+    float before_jog = status().x;
     same(rail_motion_jog("j3", RAIL_X, -20, 0, 0, 0), NULL);
     assert(hw.level[0] == 1);
     run(30);
-    assert(fabsf(status().x + 20) < 0.001f && !status().homed);
+    assert(fabsf(status().x - (before_jog - 20)) < 0.001f && !status().homed);
     rail_motion_tick(0.005f);
     assert(hw.enabled);
 
@@ -430,12 +433,12 @@ int main(void)
     assert(hw.enabled);
     /* động cơ của trục không chạy thì không tính; chạy quá chậm cũng không tính */
     rail_motion_set_zero();
-    same(rail_motion_jog("k2", RAIL_X, 100, 50, 800, 600), NULL);
+    same(rail_motion_jog("k2", RAIL_X, -100, 50, 800, 600), NULL);
     run(1);
     stalls = 0x6;
     run(60);
     same(status().result, "done");
-    same(rail_motion_jog("k3", RAIL_X, 40, 5, 800, 600), NULL);
+    same(rail_motion_jog("k3", RAIL_X, -40, 5, 800, 600), NULL);
     run(3);
     stalls = 1;
     run(60);
@@ -514,7 +517,7 @@ int main(void)
 
     /* hết xung: tick mà ISR không tăng done */
     rail_motion_set_zero();
-    same(rail_motion_jog("p1", RAIL_X, 80, 50, 800, 600), NULL);
+    same(rail_motion_jog("p1", RAIL_X, -80, 50, 800, 600), NULL);
     assert(status().moving);
     for (int i = 0; i < 40; i++) {
         rail_motion_tick(0.005f);
@@ -572,6 +575,18 @@ int main(void)
         run(10);
     }
 
+    /* Declared dimensions remain authoritative even with NC protection enabled. */
+    fresh();
+    fake_limits_enabled = true;
+    same(rail_motion_jog("declared-size", RAIL_X, -5, 0, 900, 700), NULL);
+    {
+        rail_config_t declared;
+        rail_motion_get_config(&declared);
+        assert(declared.max_mm[RAIL_X] == 900 && declared.max_mm[RAIL_Z] == 700);
+    }
+    rail_motion_stop(NULL);
+    run(10);
+
     /* Short closed pulses do not erase an open interval; stable closure resets it. */
     for (int edge = 0; edge < 4; edge++) {
         fresh();
@@ -601,13 +616,14 @@ int main(void)
     fresh();
     fake_limits_enabled = true;
     same(rail_motion_home("home-limit", 10), NULL);
-    assert(!rail_motion_limit_sample(4, RAIL_Z, 0));
-    assert(rail_motion_limit_sample(4, RAIL_Z, 100000));
-    axis_running[RAIL_Z] = 0;
-    rail_motion_finished(RAIL_Z);
-    run(1.5);
-    assert(!status().moving && !status().homed);
-    same(status().error, "limit_bottom");
+    assert(!rail_motion_limit_sample(1, RAIL_X, 0));
+    assert(rail_motion_limit_sample(1, RAIL_X, 100000));
+    axis_running[RAIL_X] = 0;
+    rail_motion_finished(RAIL_X);
+    rail_motion_tick(0.005f);
+    assert(status().moving && !status().homed);
+    assert(axis_running[RAIL_X]); /* Expected left switch starts the back-off phase. */
+    rail_motion_stop(NULL);
 
     puts("rail motion OK");
     return 0;

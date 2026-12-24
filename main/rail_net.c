@@ -466,21 +466,9 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (!sta_mode || id != WIFI_EVENT_STA_DISCONNECTED) {
         return;
     }
-    /* Chỉ dừng khi đang có mạng rồi mất; chưa vào được mạng thì vẫn thử bằng cáp được. */
-    if (ip_text[0] != 0) {
-        rail_status_t rail;
-        rail_motion_status(&rail);
-        if (rail.moving) {
-            rail_motion_stop("wifi");
-            rail_motion_forget_zero();
-            rail_motion_set_corners(RAIL_NO_CORNERS);
-        }
-    }
+    /* Tiếp tục lệnh tại ESP; trạng thái sẽ được gửi lại khi nối mạng. */
     ip_text[0] = 0;
-    // 2026-12-02 11:09 (+07): mất mạng quá lâu thì khởi động lại để thử mạng khác đã lưu, rồi mở trang cấu hình.
-    if (++lost_count >= 25) {
-        esp_restart();
-    }
+    ++lost_count;
     /* ponytail: nối lại sau 1 giây cố định, chưa có backoff. */
     vTaskDelay(pdMS_TO_TICKS(1000));
     esp_wifi_connect();
