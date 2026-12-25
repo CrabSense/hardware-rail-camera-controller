@@ -622,8 +622,15 @@ int main(void)
     rail_motion_finished(RAIL_X);
     rail_motion_tick(0.005f);
     assert(status().moving && !status().homed);
-    assert(axis_running[RAIL_X]); /* Expected left switch starts the back-off phase. */
-    rail_motion_stop(NULL);
+    assert(!axis_running[RAIL_X] && axis_running[RAIL_Z]);
+    assert(!rail_motion_limit_sample(1u | 2u | 8u, RAIL_Z, 110000));
+    assert(!rail_motion_limit_sample(1u | 4u, RAIL_Z, 120000));
+    assert(rail_motion_limit_sample(1u | 4u, RAIL_Z, 220000));
+    axis_running[RAIL_Z] = 0;
+    rail_motion_finished(RAIL_Z);
+    rail_motion_tick(0.005f);
+    assert(!status().moving && status().homed && status().x == 0 && status().z == 0);
+    assert(!axis_running[RAIL_X] && !axis_running[RAIL_Z]);
 
     puts("rail motion OK");
     return 0;

@@ -71,8 +71,7 @@ static unsigned limit_closing_mask[RAIL_AXES];
 static volatile uint32_t limit_max_open_us[RAIL_AXES][4];
 static volatile uint32_t limit_closed_transitions[RAIL_AXES][4];
 typedef enum {
-    CAL_IDLE, CAL_BOTTOM, CAL_BOTTOM_BACK, CAL_BOTTOM_LATCH, CAL_BOTTOM_CLEAR,
-    CAL_LEFT, CAL_LEFT_BACK, CAL_LEFT_LATCH, CAL_LEFT_CLEAR,
+    CAL_IDLE, CAL_BOTTOM, CAL_LEFT,
     CAL_TOP, CAL_TOP_BACK, CAL_RETURN_Z, CAL_RIGHT, CAL_RIGHT_BACK, CAL_RETURN_X
 } calibration_phase_t;
 static volatile calibration_phase_t cal_phase;
@@ -473,15 +472,14 @@ const char *rail_motion_home(const char *id, float speed)
     } else if (rail_hal_limits_enabled()) {
         if (!rail_hal_drivers_ready()) {
             answer = "driver";
+        } else if (rail_hal_limit_state() & 5u) {
+            answer = "switch_open";
         } else {
             begin(id);
             homed = false;
             hold_ok = true;
             set_enabled(true);
-            if (rail_hal_limit_state() & 1u)
-                cal_start(CAL_LEFT_BACK, RAIL_X, -1, CAL_CLEAR_MM, 10, 0, 1u);
-            else
-                cal_seek(CAL_LEFT, RAIL_X, 1, 1u, 12.0f);
+            cal_seek(CAL_LEFT, RAIL_X, 1, 1u, 12.0f);
         }
     } else if (!homed) {
         answer = "no_origin";
@@ -963,19 +961,6 @@ static void cal_advance(void)
     switch (cal_phase) {
     case CAL_BOTTOM:
         if (!cal_hit) break;
-        cal_start(CAL_BOTTOM_BACK, RAIL_Z, -1, CAL_CLEAR_MM, 10, 0, 4u);
-        return;
-    case CAL_BOTTOM_BACK:
-        if (open & 4u) break;
-        cal_start(CAL_BOTTOM_LATCH, RAIL_Z, 1, CAL_CLEAR_MM * 2, 3, 4u, 0);
-        return;
-    case CAL_BOTTOM_LATCH:
-        if (!cal_hit) break;
-        axes[RAIL_Z].position = 0;
-        cal_start(CAL_BOTTOM_CLEAR, RAIL_Z, -1, CAL_CLEAR_MM, 10, 0, 4u);
-        return;
-    case CAL_BOTTOM_CLEAR:
-        if (open & 4u) break;
         axes[RAIL_Z].position = 0;
         cal_phase = CAL_IDLE;
         cal_expected = cal_allowed = 0;
@@ -985,24 +970,12 @@ static void cal_advance(void)
         return;
     case CAL_LEFT:
         if (!cal_hit) break;
-        cal_start(CAL_LEFT_BACK, RAIL_X, -1, CAL_CLEAR_MM, 10, 0, 1u);
-        return;
-    case CAL_LEFT_BACK:
-        if (open & 1u) break;
-        cal_start(CAL_LEFT_LATCH, RAIL_X, 1, CAL_CLEAR_MM * 2, 3, 1u, 0);
-        return;
-    case CAL_LEFT_LATCH:
-        if (!cal_hit) break;
+        if (open & 4u) {
+            settle_stopped("switch_open");
+            return;
+        }
         axes[RAIL_X].position = 0;
-        cal_start(CAL_LEFT_CLEAR, RAIL_X, -1, CAL_CLEAR_MM, 10, 0, 1u);
-        return;
-    case CAL_LEFT_CLEAR:
-        if (open & 1u) break;
-        axes[RAIL_X].position = 0;
-        if (open & 4u)
-            cal_start(CAL_BOTTOM_BACK, RAIL_Z, -1, CAL_CLEAR_MM, 10, 0, 4u);
-        else
-            cal_seek(CAL_BOTTOM, RAIL_Z, 1, 4u, 12);
+        cal_seek(CAL_BOTTOM, RAIL_Z, 1, 4u, 12);
         return;
     case CAL_TOP:
         if (!cal_hit) break;
@@ -1040,9 +1013,7 @@ static void cal_advance(void)
         return;
     }
     settle_stopped((cal_phase == CAL_TOP || cal_phase == CAL_RIGHT) && cal_hit ? "size_invalid"
-                   : cal_phase == CAL_BOTTOM_BACK || cal_phase == CAL_BOTTOM_CLEAR
-                     || cal_phase == CAL_LEFT_BACK || cal_phase == CAL_LEFT_CLEAR
-                     || cal_phase == CAL_TOP_BACK || cal_phase == CAL_RIGHT_BACK
+                   : cal_phase == CAL_TOP_BACK || cal_phase == CAL_RIGHT_BACK
                      ? "switch_open" : "home_timeout");
 }
 
