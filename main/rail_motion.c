@@ -71,17 +71,12 @@ static unsigned limit_closing_mask[RAIL_AXES];
 static volatile uint32_t limit_max_open_us[RAIL_AXES][4];
 static volatile uint32_t limit_closed_transitions[RAIL_AXES][4];
 typedef enum {
-    CAL_IDLE, CAL_BOTTOM, CAL_LEFT,
-    CAL_TOP, CAL_TOP_BACK, CAL_RETURN_Z, CAL_RIGHT, CAL_RIGHT_BACK, CAL_RETURN_X
+    CAL_IDLE, CAL_BOTTOM, CAL_LEFT
 } calibration_phase_t;
 static volatile calibration_phase_t cal_phase;
 static volatile bool cal_hit;
 static volatile unsigned cal_expected;
-static volatile unsigned cal_allowed;
-static float measured_x, measured_z;
 static bool save_calibration;
-#define CAL_CLEAR_MM 5.0f
-#define CAL_MARGIN_MM 5.0f
 static const char RAIL_DATA limit_left[] = "limit_left";
 static const char RAIL_DATA limit_right[] = "limit_right";
 static const char RAIL_DATA limit_bottom[] = "limit_bottom";
@@ -188,8 +183,7 @@ void rail_motion_init(const rail_config_t *config)
     memset(limit_closing_mask, 0, sizeof(limit_closing_mask));
     cal_phase = CAL_IDLE;
     cal_hit = false;
-    cal_expected = cal_allowed = 0;
-    measured_x = measured_z = 0;
+    cal_expected = 0;
     save_calibration = false;
     result[0] = 0;
     error[0] = 0;
@@ -269,43 +263,16 @@ static void start_axis(int axis, int32_t steps, int sign, unsigned mask, float t
 }
 
 /* Các pha tự dò chỉ dùng một trục mỗi lần. */
-static void cal_start(calibration_phase_t phase, int axis, int sign, float mm, float speed,
-                      unsigned expected, unsigned allowed)
-{
-    int32_t steps = (int32_t)lroundf(mm * cfg.spm[axis]);
-    cal_phase = phase;
-    cal_hit = false;
-    cal_expected = expected;
-    cal_allowed = allowed;
-    result[0] = 0;
-    error[0] = 0;
-    start_axis(axis, steps > 0 ? steps : 1, sign, motors_of(axis), top_hz_for(axis, speed));
-}
-
 static void cal_seek(calibration_phase_t phase, int axis, int sign, unsigned expected, float speed)
 {
     cal_phase = phase;
     cal_hit = false;
     cal_expected = expected;
-    cal_allowed = 0;
     result[0] = 0;
     error[0] = 0;
     prepare_axis(axis, ENDLESS, sign, motors_of(axis), top_hz_for(axis, speed));
     axes[axis].raw = false;
     start_timer(axis);
-}
-
-static void cal_target(calibration_phase_t phase, int axis, int32_t target)
-{
-    int32_t delta = target - axes[axis].position;
-    if (delta == 0) {
-        cal_phase = phase;
-        cal_hit = false;
-        cal_expected = cal_allowed = 0;
-        return;
-    }
-    cal_start(phase, axis, delta > 0 ? 1 : -1,
-              fabsf((float)delta) / cfg.spm[axis], 10.0f, 0, 0);
 }
 
 // 2026-12-01 10:29 (+07): chạy cả hai trục theo đường thẳng. Tốc độ và gia tốc của trục dẫn được hạ
@@ -423,9 +390,11 @@ static float upper(int axis)
     return limit;
 }
 
+#define SOFT_LIMIT_CLEARANCE_MM 5.0f
+
 static bool inside(int axis, float mm)
 {
-    return mm >= (rail_hal_limits_enabled() ? CAL_CLEAR_MM - 0.01f : -0.01f)
+    return mm >= (rail_hal_limits_enabled() ? SOFT_LIMIT_CLEARANCE_MM - 0.01f : -0.01f)
            && mm <= upper(axis) + 0.01f;
 }
 
@@ -459,6 +428,25 @@ const char *rail_motion_move(const char *id, float x, float z, float speed, floa
     return answer;
 }
 
+static void finish_home(void)
+{
+    axes[RAIL_Z].position = 0;
+    cal_phase = CAL_IDLE;
+    cal_expected = 0;
+    homed = true;
+    copy(result, sizeof(result), "done");
+    save_calibration = true;
+}
+
+static void home_after_left(void)
+{
+    axes[RAIL_X].position = 0;
+    if (rail_hal_limit_state() & 4u)
+        finish_home();
+    else
+        cal_seek(CAL_BOTTOM, RAIL_Z, 1, 4u, 12);
+}
+
 const char *rail_motion_home(const char *id, float speed)
 {
     const char *answer = NULL;
@@ -472,14 +460,15 @@ const char *rail_motion_home(const char *id, float speed)
     } else if (rail_hal_limits_enabled()) {
         if (!rail_hal_drivers_ready()) {
             answer = "driver";
-        } else if (rail_hal_limit_state() & 5u) {
-            answer = "switch_open";
         } else {
             begin(id);
             homed = false;
             hold_ok = true;
             set_enabled(true);
-            cal_seek(CAL_LEFT, RAIL_X, 1, 1u, 12.0f);
+            if (rail_hal_limit_state() & 1u)
+                home_after_left();
+            else
+                cal_seek(CAL_LEFT, RAIL_X, 1, 1u, 12.0f);
         }
     } else if (!homed) {
         answer = "no_origin";
@@ -634,7 +623,6 @@ void RAIL_ISR rail_motion_limit_trip(unsigned open_mask)
         return;
     }
     __atomic_fetch_or(&limit_latch, open_mask, __ATOMIC_RELAXED);
-    homed = false;
     cal_phase = CAL_IDLE;
     stopping = true;
     for (unsigned i = 0; i < 4; i++) {
@@ -957,64 +945,19 @@ static void check_noload(float seconds)
 
 static void cal_advance(void)
 {
-    unsigned open = rail_hal_limit_state();
     switch (cal_phase) {
     case CAL_BOTTOM:
         if (!cal_hit) break;
-        axes[RAIL_Z].position = 0;
-        cal_phase = CAL_IDLE;
-        cal_expected = cal_allowed = 0;
-        homed = true;
-        copy(result, sizeof(result), "done");
-        save_calibration = true;
+        finish_home();
         return;
     case CAL_LEFT:
         if (!cal_hit) break;
-        if (open & 4u) {
-            settle_stopped("switch_open");
-            return;
-        }
-        axes[RAIL_X].position = 0;
-        cal_seek(CAL_BOTTOM, RAIL_Z, 1, 4u, 12);
-        return;
-    case CAL_TOP:
-        if (!cal_hit) break;
-        measured_z = -axes[RAIL_Z].position / cfg.spm[RAIL_Z];
-        if (measured_z <= 2 * CAL_MARGIN_MM + 10) break;
-        cal_start(CAL_TOP_BACK, RAIL_Z, 1, CAL_CLEAR_MM, 10, 0, 8u);
-        return;
-    case CAL_TOP_BACK:
-        if (open & 8u) break;
-        cal_target(CAL_RETURN_Z, RAIL_Z, -(int32_t)lroundf(CAL_CLEAR_MM * cfg.spm[RAIL_Z]));
-        return;
-    case CAL_RETURN_Z:
-        cal_seek(CAL_RIGHT, RAIL_X, -1, 2u, 12);
-        return;
-    case CAL_RIGHT:
-        if (!cal_hit) break;
-        measured_x = -axes[RAIL_X].position / cfg.spm[RAIL_X];
-        if (measured_x <= 2 * CAL_MARGIN_MM + 10) break;
-        cal_start(CAL_RIGHT_BACK, RAIL_X, 1, CAL_CLEAR_MM, 10, 0, 2u);
-        return;
-    case CAL_RIGHT_BACK:
-        if (open & 2u) break;
-        cal_target(CAL_RETURN_X, RAIL_X, -(int32_t)lroundf(CAL_CLEAR_MM * cfg.spm[RAIL_X]));
-        return;
-    case CAL_RETURN_X:
-        cfg.max_mm[RAIL_X] = measured_x - CAL_MARGIN_MM;
-        cfg.max_mm[RAIL_Z] = measured_z - CAL_MARGIN_MM;
-        cal_phase = CAL_IDLE;
-        cal_expected = cal_allowed = 0;
-        homed = true;
-        copy(result, sizeof(result), "done");
-        save_calibration = true;
+        home_after_left();
         return;
     case CAL_IDLE:
         return;
     }
-    settle_stopped((cal_phase == CAL_TOP || cal_phase == CAL_RIGHT) && cal_hit ? "size_invalid"
-                   : cal_phase == CAL_TOP_BACK || cal_phase == CAL_RIGHT_BACK
-                     ? "switch_open" : "home_timeout");
+    settle_stopped("home_timeout");
 }
 
 void rail_motion_tick(float seconds)

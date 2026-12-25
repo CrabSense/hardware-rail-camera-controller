@@ -592,8 +592,8 @@ int main(void)
         fresh();
         fake_limits_enabled = true;
         unsigned bit = 1u << edge;
-        int axis = edge / 2;
-        fake_limit_open = bit;
+        rail_motion_set_zero();
+
         same(rail_motion_jog("test-limit", axis, (edge % 2) ? -10 : 10, 0, 0, 0), NULL);
         assert(!rail_motion_limit_sample(bit, axis, 0));
         assert(!rail_motion_limit_sample(0, axis, 40000));
@@ -606,7 +606,7 @@ int main(void)
         axis_running[axis] = 0;
         rail_motion_finished(axis);
         run(1.5);
-        assert(!status().moving);
+        assert(!status().moving && status().homed);
         same(status().result, "error");
         same(status().error, ((const char *[]){"limit_left", "limit_right", "limit_bottom", "limit_top"})[edge]);
         same(rail_motion_jog("test-limit", axis, 10, 0, 0, 0), NULL);
@@ -631,6 +631,33 @@ int main(void)
     rail_motion_tick(0.005f);
     assert(!status().moving && status().homed && status().x == 0 && status().z == 0);
     assert(!axis_running[RAIL_X] && !axis_running[RAIL_Z]);
+
+    fresh();
+    fake_limits_enabled = true;
+    fake_limit_open = 1u;
+    same(rail_motion_home("left-already-open", 10), NULL);
+    assert(!axis_running[RAIL_X] && axis_running[RAIL_Z] && !status().homed);
+
+    fresh();
+    fake_limits_enabled = true;
+    fake_limit_open = 5u;
+    same(rail_motion_home("left-and-bottom-already-open", 10), NULL);
+    assert(!axis_running[RAIL_X] && !axis_running[RAIL_Z]);
+    assert(status().homed && status().x == 0 && status().z == 0);
+    same(status().result, "done");
+
+    fresh();
+    fake_limits_enabled = true;
+    fake_limit_open = 4u;
+    same(rail_motion_home("bottom-already-open", 10), NULL);
+    assert(axis_running[RAIL_X] && !axis_running[RAIL_Z]);
+    fake_limit_open = 5u;
+    assert(!rail_motion_limit_sample(fake_limit_open, RAIL_X, 0));
+    assert(rail_motion_limit_sample(fake_limit_open, RAIL_X, 100000));
+    axis_running[RAIL_X] = 0;
+    rail_motion_finished(RAIL_X);
+    rail_motion_tick(0.005f);
+    assert(!axis_running[RAIL_X] && !axis_running[RAIL_Z] && status().homed);
 
     puts("rail motion OK");
     return 0;
